@@ -25,7 +25,7 @@ from .affection.store import AffectionStore
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
 PLUGIN_DESC = "会记住每次聊天，慢慢攒出好感度"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.1.1"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -35,6 +35,9 @@ TOP_ALIASES = {"affectiontop", "好感排行"}
 HELP_ALIASES = {"affectionhelp", "好感说明"}
 RESET_ALIASES = {"affectionreset", "重置好感"}
 DEDUCT_ALIASES = {"扣好感", "减好感度", "affectionminus", "affminus"}
+GLUED_DEDUCT_RE = re.compile(
+    r"(?i)^/?\s*(?:减好感度|减好感|扣好感度|扣好感|affectionminus|affminus)(\d+)(?:\s+(.*))?$",
+)
 
 DEFAULT_PENALTY_KEYWORDS = "滚,滚开,闭嘴,讨厌你,烦死了,你有病,废物,垃圾,不想理你,去死,别烦我,恶心"
 
@@ -463,6 +466,20 @@ class AffectionPlugin(Star):
         async for line in self._impl_deduct(event):
             yield line
 
+    @filter.regex(GLUED_DEDUCT_RE.pattern)
+    async def cmd_deduct_glued(self, event: AstrMessageEvent):
+        text = str(getattr(event, "message_str", "") or "").strip()
+        match = GLUED_DEDUCT_RE.match(text)
+        if not match:
+            return
+        raw = match.group(1)
+        target = (match.group(2) or "").strip()
+        if target:
+            raw = f"{raw} {target}"
+        event.stop_event()
+        async for line in self._impl_deduct(event, raw):
+            yield line
+
     # ---------- 命令实现 ----------
 
     async def _impl_view(self, event: AstrMessageEvent):
@@ -624,7 +641,7 @@ class AffectionPlugin(Star):
             "礼物：" + self._gift_catalog()
         )
 
-    async def _impl_deduct(self, event: AstrMessageEvent):
+    async def _impl_deduct(self, event: AstrMessageEvent, raw_override: str | None = None):
         cfg = self._settings()
         if not cfg.enabled:
             yield event.plain_result("好感度功能关掉了")
@@ -632,7 +649,7 @@ class AffectionPlugin(Star):
         if not self._is_admin(event):
             yield event.plain_result("只有管理员能调整好感度")
             return
-        raw = self._args(event, "减好感", DEDUCT_ALIASES)
+        raw = raw_override if raw_override is not None else self._args(event, "减好感", DEDUCT_ALIASES)
         parts = raw.split(None, 1)
         if not parts:
             yield event.plain_result("用法：/减好感 <分数> [@人/QQ号/昵称]\n例：/减好感 5 或 /减好感 5 20002")
