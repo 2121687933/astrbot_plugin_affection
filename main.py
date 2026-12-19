@@ -20,12 +20,13 @@ from .affection.cards import (
     progress_bar,
     resolve_gift,
 )
+from .affection.mood import detect_mood
 from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
 PLUGIN_DESC = "会记住每次聊天，慢慢攒出好感度"
-PLUGIN_VERSION = "1.1.2"
+PLUGIN_VERSION = "1.2.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -42,8 +43,6 @@ ADD_ALIASES = {"加好感度", "增加好感", "affectionplus", "affplus"}
 GLUED_ADD_RE = re.compile(
     r"(?i)^/?\s*(?:加好感度|加好感|增加好感度|增加好感|affectionplus|affplus)(\d+)(?:\s+(.*))?$",
 )
-
-DEFAULT_PENALTY_KEYWORDS = "滚,滚开,闭嘴,讨厌你,烦死了,你有病,废物,垃圾,不想理你,去死,别烦我,恶心"
 
 
 def _data_root(name: str) -> Path:
@@ -114,23 +113,9 @@ class AffectionPlugin(Star):
             value = default
         return default if value is None else value
 
-    @staticmethod
-    def _keywords(value) -> list[str]:
-        if isinstance(value, (list, tuple, set)):
-            items = [str(x) for x in value]
-        else:
-            items = re.split(r"[,，、;；\n]+", str(value or ""))
-        return [item.strip().casefold() for item in items if item.strip()]
-
     def _settings(self) -> SimpleNamespace:
-        raw_keywords = self._raw("penalty_keywords", DEFAULT_PENALTY_KEYWORDS)
         return SimpleNamespace(
             enabled=_as_bool(self._raw("enabled", True), True),
-            auto_chat=_as_bool(self._raw("auto_chat", True), True),
-            chat_cooldown_sec=_as_int(self._raw("chat_cooldown_sec", 300), 300, 0),
-            chat_gain=_as_int(self._raw("chat_gain", 1), 1, 0),
-            first_chat_bonus=_as_int(self._raw("first_chat_bonus", 1), 1, 0),
-            daily_cap=_as_int(self._raw("daily_cap", 40), 40, 0),
             signin_base=_as_int(self._raw("signin_base", 2), 2, 0),
             signin_streak_bonus_max=_as_int(self._raw("signin_streak_bonus_max", 4), 4, 0),
             interact_cooldown_sec=_as_int(self._raw("interact_cooldown_sec", 1800), 1800, 0),
@@ -138,11 +123,8 @@ class AffectionPlugin(Star):
             interact_gain_max=_as_int(self._raw("interact_gain_max", 2), 2, 1),
             inject_prompt=_as_bool(self._raw("inject_prompt", True), True),
             top_limit=_as_int(self._raw("top_limit", 10), 10, 1),
-            auto_penalty=_as_bool(self._raw("auto_penalty", True), True),
-            penalty_cooldown_sec=_as_int(self._raw("penalty_cooldown_sec", 300), 300, 0),
-            penalty_amount=_as_int(self._raw("penalty_amount", 2), 2, 1),
-            penalty_daily_cap=_as_int(self._raw("penalty_daily_cap", 20), 20, 0),
-            penalty_keywords=self._keywords(raw_keywords),
+            auto_mood=_as_bool(self._raw("auto_mood", True), True),
+            mood_scale=_as_int(self._raw("mood_scale", 10), 10, 1),
         )
 
     # ---------- 事件工具 ----------
@@ -297,8 +279,55 @@ class AffectionPlugin(Star):
             parts.append(f"{g['emoji']} {g['name']} +{g['points']}")
         return "｜".join(parts)
 
+    def _mood_state_path(self) -> Path:
+        candidates = []
+        try:
+            candidates.append(Path(self.data_dir).parent / "astrbot_plugin_fish_heart" / "state.json")
+        except Exception:
+            pass
+        try:
+            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+
+            candidates.append(
+                Path(get_astrbot_data_path())
+                / "plugin_data"
+                / "astrbot_plugin_fish_heart"
+                / "state.json"
+            )
+        except Exception:
+            pass
+        for path in candidates:
+            try:
+                if path.is_file():
+                    return path
+            except Exception:
+                continue
+        return candidates[0] if candidates else Path("")
+
     @staticmethod
-    def _view_text(info: dict, daily_cap: int) -> str:
+    def _response_text(response) -> str:
+        raw = ""
+        rc = getattr(response, "result_chain", None)
+        chain = getattr(rc, "chain", None) if rc else None
+        if chain:
+            parts = []
+            for comp in chain:
+                name = type(comp).__name__.lower()
+                if name == "plain" or hasattr(comp, "text"):
+                    txt = str(getattr(comp, "text", "") or "")
+                    if txt:
+                        parts.append(txt)
+            raw = "\n".join(parts)
+        if not raw:
+            raw = (
+                getattr(response, "completion_text", "")
+                or getattr(response, "_completion_text", "")
+                or ""
+            )
+        return str(raw).strip()
+
+    @staticmethod
+    def _view_text(info: dict) -> str:
         lines = [
             f"【好感度】{info['name']}",
             f"Lv.{info['level']}「{info['title']}」· {info['points']} 分",
@@ -308,22 +337,20 @@ class AffectionPlugin(Star):
             lines.append("已经是最高等级啦，你们的关系稳稳的。")
         else:
             lines.append(f"距离下一级「{info['next_title']}」还差 {info['to_next']} 分")
-        if daily_cap > 0:
-            remain = max(0, daily_cap - int(info.get("daily_gain", 0)))
-            lines.append(f"今日已获得：{info.get('daily_gain', 0)} / {daily_cap} 分（还可获得 {remain} 分）")
-        else:
-            lines.append(f"今日已获得：{info.get('daily_gain', 0)} 分")
-        if info.get("daily_loss", 0):
-            lines.append(f"今日已扣除：{info.get('daily_loss', 0)} 分")
+        lines.append(f"今日已获得：{info.get('daily_gain', 0)} 分 ｜ 今日已扣除：{info.get('daily_loss', 0)} 分")
+        if info.get("last_mood_label"):
+            delta = int(info.get("last_mood_delta", 0) or 0)
+            sign = "+" if delta > 0 else ""
+            lines.append(f"最近一次心情：{info['last_mood_label']}（好感度 {sign}{delta}）")
         lines.append(
             f"连续签到 {info.get('signin_streak', 0)} 天 ｜ "
             f"聊天 {info.get('total_chats', 0)} 次 · 签到 {info.get('total_signins', 0)} 次 · "
             f"贴贴 {info.get('total_interacts', 0)} 次 · 送礼 {info.get('total_gifts', 0)} 次 · "
-            f"扣分 {info.get('total_penalties', 0)} 次"
+            f"心情变化 {info.get('total_mood_adjusts', 0)} 次"
         )
         return "\n".join(lines)
 
-    def _prompt_block(self, info: dict, res: dict | None, penalty: dict | None = None) -> str:
+    def _prompt_block(self, info: dict, res: dict | None = None, mood: dict | None = None) -> str:
         lines = [
             "<affection_context>",
             f"你和对方当前的好感度：{info['points']} 分（Lv.{info['level']}「{info['title']}」）。",
@@ -332,21 +359,18 @@ class AffectionPlugin(Star):
         if info["next"] is not None:
             lines.append(f"距离下一级「{info['next_title']}」还差 {info['to_next']} 分。")
         if res and res.get("gain"):
-            lines.append(f"这次聊天互动让好感度 +{res['gain']}。")
-        if res and res.get("first_today") and res.get("gain"):
-            lines.append("这是你们今天第一次聊天，可以稍微热情一点点。")
+            lines.append(f"这次互动让好感度 +{res['gain']}。")
         if res and res.get("level_up"):
             lines.append(
                 f"好感度刚刚升到了 Lv.{info['level']}「{info['title']}」，"
                 "请在回复里自然流露出一点关系更亲近的感觉。"
             )
-        if penalty and penalty.get("ok"):
-            lines.append(f"这次聊天让对方有些不高兴，好感度 -{penalty.get('loss', 0)}。")
-        if penalty and penalty.get("level_down"):
-            lines.append(
-                f"好感度降到了 Lv.{info['level']}「{info['title']}」，"
-                "请在回复里自然流露出一点冷淡或疏远的感觉。"
-            )
+        if mood and mood.get("label"):
+            lines.append(f"你现在的心情：{mood['label']}。")
+        if info.get("last_mood_label"):
+            delta = int(info.get("last_mood_delta", 0) or 0)
+            sign = "+" if delta > 0 else ""
+            lines.append(f"上一次回复让好感度变化了 {sign}{delta} 分（心情：{info['last_mood_label']}）。")
         lines.append(
             "请把这份好感度当作你们关系的底色，自然地调整称呼、语气和亲近程度；"
             "如果其他设定对身份、称呼或基础人设有要求，以那些为准，这里只微调亲近感和语气；"
@@ -369,64 +393,55 @@ class AffectionPlugin(Star):
         if hasattr(req, "system_prompt") and isinstance(getattr(req, "system_prompt"), str):
             req.system_prompt = (req.system_prompt + "\n\n" + block).strip()
 
-    # ---------- 自动聊天好感 ----------
-
-    @staticmethod
-    def _match_penalty(text: str, keywords: list[str]) -> str:
-        low = (text or "").casefold()
-        if not low:
-            return ""
-        for kw in keywords:
-            if kw and kw in low:
-                return kw
-        return ""
+    # ---------- 心情与好感度 ----------
 
     @filter.on_llm_request(priority=100)
     async def on_llm_request(self, event: AstrMessageEvent, req):
         cfg = self._settings()
-        if not cfg.enabled:
+        if not cfg.enabled or not cfg.inject_prompt:
             return
         uid = self._uid(event)
         if not uid:
             return
-        name = self._name(event)
-        now = time.time()
-        text = str(getattr(event, "message_str", "") or "")
-        hit = self._match_penalty(text, cfg.penalty_keywords) if cfg.auto_penalty else ""
-        res = None
-        penalty_res = None
-        if hit:
-            try:
-                penalty_res = self.store.penalty(
-                    uid,
-                    name,
-                    now,
-                    cfg.penalty_cooldown_sec,
-                    cfg.penalty_amount,
-                    cfg.penalty_daily_cap,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[好感度] 自动扣好感失败：%s", exc)
-        elif cfg.auto_chat:
-            try:
-                res = self.store.chat(
-                    uid,
-                    name,
-                    now,
-                    cfg.chat_cooldown_sec,
-                    cfg.chat_gain,
-                    cfg.first_chat_bonus,
-                    cfg.daily_cap,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[好感度] 聊天加好感失败：%s", exc)
-        if not cfg.inject_prompt:
-            return
         try:
-            info = self.store.progress(uid, name, now)
-            self._inject(req, self._prompt_block(info, res, penalty_res))
+            info = self.store.progress(uid, self._name(event), time.time())
+            mood = detect_mood(self._mood_state_path(), "", cfg.mood_scale)
+            self._inject(req, self._prompt_block(info, mood=mood))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[好感度] 提示注入失败：%s", exc)
+
+    @filter.on_llm_response()
+    async def on_llm_response(self, event: AstrMessageEvent, response) -> None:
+        cfg = self._settings()
+        if not cfg.enabled or not cfg.auto_mood:
+            return
+        uid = self._uid(event)
+        if not uid:
+            return
+        try:
+            text = self._response_text(response)
+            mood = detect_mood(self._mood_state_path(), text, cfg.mood_scale)
+            if not mood:
+                return
+            delta = int(mood.get("delta") or 0)
+            if delta == 0:
+                return
+            res = self.store.mood_adjust(
+                uid,
+                self._name(event),
+                delta,
+                str(mood.get("label", "")),
+                time.time(),
+            )
+            logger.info(
+                "[好感度] 心情=%s（%s） 好感度 %+d，当前 %s 分",
+                mood.get("label", ""),
+                mood.get("source", ""),
+                delta,
+                res.get("points", ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[好感度] 心情加减好感失败：%s", exc)
 
     # ---------- 命令入口 ----------
 
@@ -516,7 +531,7 @@ class AffectionPlugin(Star):
             yield event.plain_result(err)
             return
         info = self.store.progress(uid, name)
-        yield event.plain_result(self._view_text(info, cfg.daily_cap))
+        yield event.plain_result(self._view_text(info))
 
     async def _impl_signin(self, event: AstrMessageEvent):
         cfg = self._settings()
@@ -535,7 +550,6 @@ class AffectionPlugin(Star):
             now,
             cfg.signin_base,
             cfg.signin_streak_bonus_max,
-            cfg.daily_cap,
         )
         if not res.get("ok"):
             if res.get("reason") == "already":
@@ -549,8 +563,6 @@ class AffectionPlugin(Star):
             return
         info = self.store.progress(uid, name, now)
         text = f"签到成功！好感度 +{res['gain']}（连续签到 {res['streak']} 天，连签加成 +{res.get('bonus', 0)}）"
-        if res.get("capped"):
-            text += "\n今天的好感度已经到上限啦，明天再来吧"
         if res.get("level_up"):
             text += f"\n升级啦！现在是 Lv.{info['level']}「{info['title']}」"
         text += f"\n当前好感度：{info['points']} 分"
@@ -574,22 +586,17 @@ class AffectionPlugin(Star):
             cfg.interact_cooldown_sec,
             cfg.interact_gain_min,
             cfg.interact_gain_max,
-            cfg.daily_cap,
             self.rng,
         )
         if not res.get("ok"):
             if res.get("reason") == "cooldown":
                 yield event.plain_result(f"别急嘛，{self._wait_text(res.get('wait', 1))}后再来贴贴")
-            elif res.get("reason") == "capped":
-                yield event.plain_result("今天的好感度已经到上限了，明天再贴贴吧")
             else:
                 yield event.plain_result("现在贴不了，稍后再试")
             return
         info = self.store.progress(uid, name, now)
         text = interact_line(res["level_after"], self.rng)
         text += f"\n好感度 +{res['gain']}（共 {info['points']} 分）"
-        if res.get("capped"):
-            text += "，今天的好感度已经到上限啦"
         if res.get("level_up"):
             text += f"\n升级啦！Lv.{info['level']}「{info['title']}」"
         yield event.plain_result(text)
@@ -615,20 +622,16 @@ class AffectionPlugin(Star):
             yield event.plain_result("没有「" + raw + "」这个礼物哦。可以送：\n" + self._gift_catalog())
             return
         now = time.time()
-        res = self.store.gift(uid, name, key, now, cfg.daily_cap)
+        res = self.store.gift(uid, name, key, now)
         if not res.get("ok"):
             if res.get("reason") == "already":
                 yield event.plain_result(f"今天已经送过{GIFTS[key]['name']}啦，明天再来吧")
-            elif res.get("reason") == "capped":
-                yield event.plain_result("今天的好感度已经到上限了，礼物先留着吧")
             else:
                 yield event.plain_result("送礼失败了，稍后再试")
             return
         info = self.store.progress(uid, name, now)
         text = gift_line(res["level_after"], key, self.rng)
         text += f"\n好感度 +{res['gain']}（共 {info['points']} 分）"
-        if res.get("capped"):
-            text += "，今天已达上限"
         if res.get("level_up"):
             text += f"\n升级啦！Lv.{info['level']}「{info['title']}」"
         yield event.plain_result(text)
@@ -661,7 +664,9 @@ class AffectionPlugin(Star):
             "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
             "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
             "/好感帮助 — 显示这段说明\n\n"
-            "日常聊天、签到、贴贴、送礼都会慢慢积累好感度；说难听的话会扣好感度。等级越高，机器人会越亲近。\n"
+            "机器人回复时会按自己的心情自动增减好感度（开心了可能加，不开心了可能扣），"
+            "不靠关键词触发，也不设每天上限，好感度可以变成负数。"
+            "签到、贴贴、送礼也会加好感度，同样没有每日上限。等级越高，机器人会越亲近。\n"
             "礼物：" + self._gift_catalog()
         )
 
