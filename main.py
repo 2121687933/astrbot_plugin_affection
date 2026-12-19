@@ -25,7 +25,7 @@ from .affection.store import AffectionStore
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
 PLUGIN_DESC = "会记住每次聊天，慢慢攒出好感度"
-PLUGIN_VERSION = "1.1.1"
+PLUGIN_VERSION = "1.1.2"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -37,6 +37,10 @@ RESET_ALIASES = {"affectionreset", "重置好感"}
 DEDUCT_ALIASES = {"扣好感", "减好感度", "affectionminus", "affminus"}
 GLUED_DEDUCT_RE = re.compile(
     r"(?i)^/?\s*(?:减好感度|减好感|扣好感度|扣好感|affectionminus|affminus)(\d+)(?:\s+(.*))?$",
+)
+ADD_ALIASES = {"加好感度", "增加好感", "affectionplus", "affplus"}
+GLUED_ADD_RE = re.compile(
+    r"(?i)^/?\s*(?:加好感度|加好感|增加好感度|增加好感|affectionplus|affplus)(\d+)(?:\s+(.*))?$",
 )
 
 DEFAULT_PENALTY_KEYWORDS = "滚,滚开,闭嘴,讨厌你,烦死了,你有病,废物,垃圾,不想理你,去死,别烦我,恶心"
@@ -480,6 +484,25 @@ class AffectionPlugin(Star):
         async for line in self._impl_deduct(event, raw):
             yield line
 
+    @filter.command("加好感", alias=ADD_ALIASES)
+    async def cmd_add(self, event: AstrMessageEvent):
+        async for line in self._impl_add(event):
+            yield line
+
+    @filter.regex(GLUED_ADD_RE.pattern)
+    async def cmd_add_glued(self, event: AstrMessageEvent):
+        text = str(getattr(event, "message_str", "") or "").strip()
+        match = GLUED_ADD_RE.match(text)
+        if not match:
+            return
+        raw = match.group(1)
+        target = (match.group(2) or "").strip()
+        if target:
+            raw = f"{raw} {target}"
+        event.stop_event()
+        async for line in self._impl_add(event, raw):
+            yield line
+
     # ---------- 命令实现 ----------
 
     async def _impl_view(self, event: AstrMessageEvent):
@@ -635,7 +658,8 @@ class AffectionPlugin(Star):
             "/送礼 <礼物> — 送礼物加好感，每种礼物每天一次\n"
             "/好感榜 — 看看大家的好感排名\n"
             "/好感重置 @人|全部 确认 — 管理员重置好感度\n"
-            "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数）\n"
+            "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
+            "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
             "/好感帮助 — 显示这段说明\n\n"
             "日常聊天、签到、贴贴、送礼都会慢慢积累好感度；说难听的话会扣好感度。等级越高，机器人会越亲近。\n"
             "礼物：" + self._gift_catalog()
@@ -677,6 +701,44 @@ class AffectionPlugin(Star):
         )
         if res.get("level_down"):
             text += f"\n关系等级下降到了 Lv.{info['level']}「{info['title']}」"
+        yield event.plain_result(text)
+
+    async def _impl_add(self, event: AstrMessageEvent, raw_override: str | None = None):
+        cfg = self._settings()
+        if not cfg.enabled:
+            yield event.plain_result("好感度功能关掉了")
+            return
+        if not self._is_admin(event):
+            yield event.plain_result("只有管理员能调整好感度")
+            return
+        raw = raw_override if raw_override is not None else self._args(event, "加好感", ADD_ALIASES)
+        parts = raw.split(None, 1)
+        if not parts:
+            yield event.plain_result("用法：/加好感 <分数> [@人/QQ号/昵称]\n例：/加好感 5 或 /加好感 5 20002")
+            return
+        try:
+            points = int(parts[0])
+        except Exception:
+            yield event.plain_result("分数要写正整数，比如 /加好感 5")
+            return
+        if points <= 0:
+            yield event.plain_result("增加的分数要大于 0")
+            return
+        target_raw = parts[1].strip() if len(parts) > 1 else ""
+        uid, name, err = self._resolve_target(event, target_raw, allow_self=True)
+        if err:
+            yield event.plain_result(err)
+            return
+        now = time.time()
+        res = self.store.adjust(uid, name, points, now)
+        info = self.store.progress(uid, name, now)
+        display = info.get("name") or name or uid
+        text = (
+            f"已增加 {display} {points} 分好感度，"
+            f"当前 {info['points']} 分（Lv.{info['level']}「{info['title']}」）"
+        )
+        if res.get("level_up"):
+            text += f"\n关系等级提升到了 Lv.{info['level']}「{info['title']}」"
         yield event.plain_result(text)
 
     async def _impl_reset(self, event: AstrMessageEvent):
