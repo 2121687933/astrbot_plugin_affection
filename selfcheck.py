@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sys
 import tempfile
 from pathlib import Path
@@ -19,10 +20,10 @@ from affection.cards import (  # noqa: E402
     resolve_gift,
 )
 from affection.mood import (  # noqa: E402
-    detect_mood,
-    fish_mood,
+    MoodEngine,
     mood_delta,
-    text_mood,
+    mood_label,
+    tone_score,
 )
 from affection.store import AffectionStore  # noqa: E402
 
@@ -96,37 +97,36 @@ def main() -> int:
     check("礼物台词带名字", "奶茶" in gift_line(5, "milktea"))
     check("负分礼物台词带名字", "奶茶" in gift_line(-1, "milktea"))
 
-    # ---------- 心情模块 ----------
-    state = {
-        "drives": {
-            "joy": 90.0,
-            "intimacy": 80.0,
-            "attachment": 80.0,
-            "social": 70.0,
-            "stress": 10.0,
-            "fatigue": 10.0,
-        },
-        "mode": "calm",
-        "blame_pressure": 0.0,
-    }
-    fm = fish_mood(state)
-    check("鱼心开心时心情分为正", fm is not None and fm["score"] > 0 and fm["source"] == "fish_heart", str(fm))
-    sad_state = {
-        "drives": {"joy": 10.0, "intimacy": 10.0, "attachment": 10.0, "social": 10.0, "stress": 90.0, "fatigue": 90.0},
-        "mode": "angry",
-        "blame_pressure": 80.0,
-    }
-    sm = fish_mood(sad_state)
-    check("鱼心生闷气时心情分为负", sm is not None and sm["score"] < 0 and sm["mode"] == "angry" and sm["label"] == "生气", str(sm))
+    # ---------- 内置心情模块 ----------
+    check("tone_score 正面语气为正", tone_score("今天好开心呀，谢谢你") > 0)
+    check("tone_score 负面语气为负", tone_score("哼，不想理你，走开") < 0)
+    check("tone_score 平淡语气为 0", tone_score("好的，我知道了") == 0)
+    lb_high = mood_label(80)
+    lb_low = mood_label(-80)
+    check("mood_label 高分为超级开心", lb_high[0] == "超级开心" and lb_high[1] == "elated", str(lb_high))
+    check("mood_label 低分为生闷气", lb_low[0] == "生闷气" and lb_low[1] == "gloomy", str(lb_low))
     check("mood_delta 四舍五入且无上下限", mood_delta(28, 10) == 3 and mood_delta(-28, 10) == -3 and mood_delta(1, 10) == 0)
     check("mood_delta 极端值不截断", mood_delta(5000, 10) == 500 and mood_delta(-5000, 10) == -500)
-    tm_pos = text_mood("今天好开心呀，谢谢你")
-    tm_neg = text_mood("哼，不想理你，走开")
-    check("回复语气兜底识别正面心情", tm_pos is not None and tm_pos["score"] > 0, str(tm_pos))
-    check("回复语气兜底识别负面心情", tm_neg is not None and tm_neg["score"] < 0, str(tm_neg))
-    check("平淡回复不产生心情变化", text_mood("好的，我知道了") is None)
-    dm = detect_mood(None, "好耶，太好了", 10)
-    check("detect_mood 无鱼心状态时退回回复语气", dm is not None and dm["source"] == "reply_tone" and "delta" in dm, str(dm))
+    with tempfile.TemporaryDirectory() as td_mood:
+        tmp_mood = Path(td_mood)
+        me = MoodEngine(tmp_mood / "mood.json")
+        snap0 = me.snapshot()
+        check("初始心情为平静且分数为 0", snap0["score"] == 0 and snap0["label"] == "平静" and snap0["delta"] == 0, str(snap0))
+        mpos = me.update("今天好开心呀，太好了", NOW, 10, random.Random(1))
+        check("好回复让内置心情变好", mpos["score"] > 0 and mpos["tone"] > 0, str(mpos))
+        me.set_score(80, NOW + 1)
+        high = me.update("嘿嘿，好耶", NOW + 1, 10, random.Random(1))
+        check("高心情自动加好感", high["delta"] > 0 and high["score"] > 0, str(high))
+        me.set_score(-80, NOW + 2)
+        low = me.update("哼，讨厌，不想理你", NOW + 2, 10, random.Random(1))
+        check("低心情自动扣好感", low["delta"] < 0 and low["score"] < 0, str(low))
+        big = me.set_score(100000, NOW + 3)
+        check("心情分不封顶", big["score"] == 100000, str(big))
+        me2 = MoodEngine(tmp_mood / "mood.json")
+        check("心情存档重载保留分数", me2.snapshot()["score"] == 100000, str(me2.snapshot()))
+        me2.set_score(60, NOW + 4)
+        me2b = MoodEngine(tmp_mood / "mood.json")
+        check("心情可持久化重载", me2b.snapshot()["label"] == "开心", str(me2b.snapshot()))
 
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
