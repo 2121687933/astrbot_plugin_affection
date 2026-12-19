@@ -85,7 +85,8 @@ def main() -> int:
     check("空礼物返回 None", resolve_gift("") is None)
     check("礼物都在表里", all(resolve_gift(GIFTS[k]["name"]) == k for k in GIFTS))
     check("贴贴台词非空", bool(interact_line(1)) and bool(interact_line(9)))
-    check("负分贴贴台词偏冷淡", "不想理你" in interact_line(-1) or "离我远一点" in interact_line(-1) or "没这么好哄" in interact_line(-1))
+    neg_line = interact_line(-1)
+    check("负分贴贴台词偏冷淡", "不想理你" in neg_line or "离我远一点" in neg_line or "没这么好哄" in neg_line)
     check("礼物台词带名字", "奶茶" in gift_line(5, "milktea"))
     check("负分礼物台词带名字", "奶茶" in gift_line(-1, "milktea"))
 
