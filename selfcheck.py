@@ -1,0 +1,237 @@
+"""好感度插件离线自检：不依赖 AstrBot。"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from affection.cards import (  # noqa: E402
+    GIFTS,
+    gift_line,
+    interact_line,
+    level_info,
+    progress_bar,
+    resolve_gift,
+)
+from affection.store import AffectionStore  # noqa: E402
+
+PASS = 0
+FAIL = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  OK  {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {name}" + (f" — {detail}" if detail else ""))
+
+
+def fresh(tmp: Path, name: str = "affection.json") -> AffectionStore:
+    return AffectionStore(tmp / name)
+
+
+def main() -> int:
+    NOW = 1_800_000_000.0
+    DAY = 86400.0
+
+    # ---------- 等级 ----------
+    a = level_info(0)
+    check("0 分是 Lv.1 陌生", a["level"] == 1 and a["title"] == "陌生" and a["next"] == 15)
+    check("0 分进度为 0", a["progress"] == 0 and a["to_next"] == 15)
+    check("14 分仍是 Lv.1", level_info(14)["level"] == 1)
+    b = level_info(15)
+    check("15 分升到 Lv.2 面熟", b["level"] == 2 and b["title"] == "面熟")
+    check("15 分进度归零", b["progress"] == 0 and b["to_next"] == 25)
+    top = level_info(650)
+    check("650 分是最高级命中注定", top["level"] == 9 and top["title"] == "命中注定" and top["next"] is None)
+    check("最高级进度为 100%", top["progress"] == 1.0 and top["to_next"] == 0)
+    neg1 = level_info(-5)
+    check(
+        "负分 -5 是 Lv.-1 别扭，下一级 陌生",
+        neg1["level"] == -1 and neg1["title"] == "别扭" and neg1["next"] == 0 and neg1["next_title"] == "陌生" and neg1["to_next"] == 5,
+        str(neg1),
+    )
+    check("负分 -15 仍是别扭", level_info(-15)["level"] == -1 and level_info(-15)["title"] == "别扭")
+    neg2 = level_info(-20)
+    check("负分 -20 降到 Lv.-2 冷淡", neg2["level"] == -2 and neg2["title"] == "冷淡", str(neg2))
+    neg3 = level_info(-150)
+    check("负分 -150 是 Lv.-3 讨厌", neg3["level"] == -3 and neg3["title"] == "讨厌", str(neg3))
+    neg4 = level_info(-151)
+    check("负分 -151 是 Lv.-4 仇视", neg4["level"] == -4 and neg4["title"] == "仇视", str(neg4))
+    check("超出范围仍是最高级", level_info(99999)["level"] == 9)
+
+    # ---------- 进度条与礼物 ----------
+    bar0 = progress_bar(0, 10)
+    bar1 = progress_bar(1, 10)
+    barh = progress_bar(0.5, 10)
+    check("空进度条", bar0 == "▱" * 10, bar0)
+    check("满进度条", bar1 == "▰" * 10, bar1)
+    check("半进度条", barh == "▰" * 5 + "▱" * 5, barh)
+    check("进度条钳制越界", progress_bar(-1) == "▱" * 10 and progress_bar(2) == "▰" * 10)
+
+    check("礼物别名：奶茶", resolve_gift("奶茶") == "milktea")
+    check("礼物别名：花束", resolve_gift("花束") == "flower")
+    check("礼物全名：小蛋糕", resolve_gift("小蛋糕") == "cake")
+    check("礼物缩写：信", resolve_gift("信") == "letter")
+    check("未知礼物返回 None", resolve_gift("大白菜") is None)
+    check("空礼物返回 None", resolve_gift("") is None)
+    check("礼物都在表里", all(resolve_gift(GIFTS[k]["name"]) == k for k in GIFTS))
+    check("贴贴台词非空", bool(interact_line(1)) and bool(interact_line(9)))
+    check("负分贴贴台词偏冷淡", "不想理你" in interact_line(-1) or "离我远一点" in interact_line(-1) or "没这么好哄" in interact_line(-1))
+    check("礼物台词带名字", "奶茶" in gift_line(5, "milktea"))
+    check("负分礼物台词带名字", "奶茶" in gift_line(-1, "milktea"))
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+
+        # ---------- 聊天加好感 ----------
+        st = fresh(tmp, "chat.json")
+        r1 = st.chat("10001", "小鱼", NOW, 300, 1, 1, 40)
+        check("首次聊天 +2（基础+首聊）", r1["gain"] == 2 and r1["first_today"] and r1["points"] == 2, str(r1))
+        r2 = st.chat("10001", "小鱼", NOW + 10, 300, 1, 1, 40)
+        check("冷却内不再加分", r2["gain"] == 0 and r2["points"] == 2, str(r2))
+        check("冷却内仍累计聊天次数", st.progress("10001")["total_chats"] == 2)
+        r3 = st.chat("10001", "小鱼", NOW + 301, 300, 1, 1, 40)
+        check("冷却后同一天只加基础分", r3["gain"] == 1 and r3["points"] == 3 and not r3["first_today"], str(r3))
+        r4 = st.chat("10001", "小鱼", NOW + DAY + 10, 300, 1, 1, 40)
+        check("第二天首次聊天又有加成", r4["gain"] == 2 and r4["first_today"], str(r4))
+        p = st.progress("10001", now=NOW + DAY + 20)
+        check("每日获取量按新的一天重置", p["daily_gain"] == 2, str(p["daily_gain"]))
+        st.save()
+        st2 = AffectionStore(tmp / "chat.json")
+        check("存档重载保留分数和名字", st2.progress("10001")["points"] == 5 and st2.progress("10001")["name"] == "小鱼")
+
+        # ---------- 每日上限 ----------
+        cap = fresh(tmp, "cap.json")
+        c1 = cap.chat("20001", "阿甲", NOW, 0, 100, 0, 5)
+        check("加分被每日上限截断", c1["gain"] == 5 and c1["capped"] and c1["points"] == 5, str(c1))
+        c2 = cap.chat("20001", "阿甲", NOW + 1, 0, 1, 0, 5)
+        check("到达上限后不再加分", c2["gain"] == 0 and c2["capped"] and c2["points"] == 5, str(c2))
+        c3 = cap.chat("20001", "阿甲", NOW + DAY, 0, 1, 0, 5)
+        check("跨天恢复获取", c3["gain"] == 1 and c3["points"] == 6, str(c3))
+        unlim = fresh(tmp, "unlim.json")
+        cu = unlim.chat("21001", "阿乙", NOW, 0, 100, 0, 0)
+        check("daily_cap=0 表示不限制", cu["gain"] == 100 and not cu["capped"])
+
+        # ---------- 签到 ----------
+        sg = fresh(tmp, "sign.json")
+        s1 = sg.signin("30001", "小咪", NOW, 2, 4, 40)
+        check("首日签到 +2，连签 1 天", s1["ok"] and s1["gain"] == 2 and s1["streak"] == 1 and s1["bonus"] == 0, str(s1))
+        s2 = sg.signin("30001", "小咪", NOW + 60, 2, 4, 40)
+        check("同一天不能重复签到", not s2["ok"] and s2["reason"] == "already")
+        s3 = sg.signin("30001", "小咪", NOW + DAY, 2, 4, 40)
+        check("连签第 2 天 +3", s3["gain"] == 3 and s3["streak"] == 2 and s3["bonus"] == 1, str(s3))
+        s4 = sg.signin("30001", "小咪", NOW + 3 * DAY, 2, 4, 40)
+        check("断签后重新计算连签", s4["streak"] == 1 and s4["bonus"] == 0, str(s4))
+        s5 = sg.signin("30002", "小豆", NOW, 2, 4, 40)
+        s6 = sg.signin("30002", "小豆", NOW + DAY, 2, 4, 40)
+        s7 = sg.signin("30002", "小豆", NOW + 2 * DAY, 2, 4, 40)
+        s8 = sg.signin("30002", "小豆", NOW + 3 * DAY, 2, 4, 40)
+        s9 = sg.signin("30002", "小豆", NOW + 4 * DAY, 2, 4, 40)
+        s10 = sg.signin("30002", "小豆", NOW + 5 * DAY, 2, 4, 40)
+        s11 = sg.signin("30002", "小豆", NOW + 6 * DAY, 2, 4, 40)
+        check("连签加成有上限", s11["streak"] == 7 and s11["bonus"] == 4 and s11["gain"] == 6, str(s11))
+        sc = fresh(tmp, "signcap.json")
+        sc.signin("30003", "小团", NOW, 2, 4, 1)
+        ss = sc.signin("30003", "小团", NOW + DAY, 2, 4, 2)
+        check("签到上限被截断也记连签", ss["ok"] and ss["streak"] == 2 and ss["capped"] and ss["gain"] == 2, str(ss))
+
+        # ---------- 贴贴 ----------
+        it = fresh(tmp, "interact.json")
+        i1 = it.interact("40001", "阿贴", NOW, 1800, 1, 1, 40)
+        check("贴贴成功加分", i1["ok"] and i1["gain"] == 1 and i1["points"] == 1, str(i1))
+        i2 = it.interact("40001", "阿贴", NOW + 30, 1800, 1, 1, 40)
+        check("贴贴冷却中", not i2["ok"] and i2["reason"] == "cooldown" and i2["wait"] > 0, str(i2))
+        i3 = it.interact("40001", "阿贴", NOW + 1801, 1800, 1, 1, 40)
+        check("冷却结束后可再贴", i3["ok"] and i3["gain"] == 1 and i3["points"] == 2, str(i3))
+        itcap = fresh(tmp, "itcap.json")
+        itcap.chat("40002", "阿满", NOW, 0, 5, 0, 5)
+        i4 = itcap.interact("40002", "阿满", NOW + 1, 0, 1, 1, 5)
+        check("贴贴到达上限返回 capped", not i4["ok"] and i4["reason"] == "capped", str(i4))
+
+        # ---------- 送礼 ----------
+        gf = fresh(tmp, "gift.json")
+        g1 = gf.gift("50001", "阿礼", "milktea", NOW, 40)
+        check("送礼成功 +3", g1["ok"] and g1["gain"] == 3 and g1["points"] == 3, str(g1))
+        g2 = gf.gift("50001", "阿礼", "milktea", NOW + 1, 40)
+        check("同种礼物当天只能送一次", not g2["ok"] and g2["reason"] == "already", str(g2))
+        g3 = gf.gift("50001", "阿礼", "cake", NOW + 1, 40)
+        check("不同礼物当天可分别送", g3["ok"] and g3["gain"] == 4, str(g3))
+        g4 = gf.gift("50001", "阿礼", "unknown", NOW + 1, 40)
+        check("未知礼物被拒绝", not g4["ok"] and g4["reason"] == "unknown_gift")
+        g5 = gf.gift("50001", "阿礼", "milktea", NOW + DAY, 40)
+        check("第二天可再送同种礼物", g5["ok"] and g5["gain"] == 3, str(g5))
+        gcap = fresh(tmp, "giftcap.json")
+        gcap.chat("50002", "阿满", NOW, 0, 5, 0, 5)
+        g6 = gcap.gift("50002", "阿满", "flower", NOW + 1, 5)
+        rec = gcap.get("50002")
+        check("送礼到达上限返回 capped 且不消耗礼物", not g6["ok"] and g6["reason"] == "capped" and not (rec or {}).get("gifts"), str(g6))
+
+        # ---------- 升级与排行榜 ----------
+        lv = fresh(tmp, "level.json")
+        lv.chat("60001", "小升", NOW, 0, 14, 0, 40)
+        r = lv.chat("60001", "小升", NOW + 1, 0, 1, 0, 40)
+        check("跨过门槛会报告升级", r["level_up"] and r["level_before"] == 1 and r["level_after"] == 2, str(r))
+        rp = fresh(tmp, "top.json")
+        rp.chat("70001", "甲", NOW, 0, 10, 0, 0)
+        rp.chat("70002", "乙", NOW, 0, 30, 0, 0)
+        rp.chat("70003", "丙", NOW, 0, 20, 0, 0)
+        rows = rp.top(2)
+        check("排行榜按分数降序且遵守限制", [x["name"] for x in rows] == ["乙", "丙"], str(rows))
+        check("昵称查找不区分大小写和子串", len(rp.find_by_name("甲")) == 1 and len(rp.find_by_name("乙")) == 1)
+        check("昵称查找无结果返回空", rp.find_by_name("不存在") == [])
+
+        # ---------- 重置与损坏文件 ----------
+        # ---------- 自动扣分 ----------
+        pn = fresh(tmp, "penalty.json")
+        p1 = pn.penalty("90001", "小黑", NOW, 300, 5, 20)
+        check("扣分成功且可扣成负数", p1["ok"] and p1["loss"] == 5 and p1["points"] == -5 and p1["level_after"] == -1, str(p1))
+        p2 = pn.penalty("90001", "小黑", NOW + 10, 300, 5, 20)
+        check("扣分冷却中不再扣", not p2["ok"] and p2["reason"] == "cooldown" and p2["points"] == -5, str(p2))
+        p3 = pn.penalty("90001", "小黑", NOW + 301, 300, 30, 20)
+        check("每日扣分上限会截断", p3["ok"] and p3["loss"] == 15 and p3["capped"] and p3["points"] == -20, str(p3))
+        p4 = pn.penalty("90001", "小黑", NOW + 602, 300, 5, 20)
+        check("到达每日扣分上限后不再扣", not p4["ok"] and p4["reason"] == "capped" and p4["points"] == -20, str(p4))
+        pnprog = pn.progress("90001", now=NOW + 602)
+        check("进度里记录今日扣除和累计次数", pnprog["daily_loss"] == 20 and pnprog["total_penalties"] == 2, str(pnprog))
+        p5 = pn.penalty("90001", "小黑", NOW + DAY + 602, 300, 50, 0)
+        check("跨天扣分上限重置", p5["ok"] and p5["loss"] == 50 and p5["points"] == -70, str(p5))
+        check("负分跨档会报告降级", p5["level_after"] == -3 and p5["level_down"], str(p5))
+
+        # ---------- 管理员手动调整 ----------
+        adj = fresh(tmp, "adjust.json")
+        a1 = adj.adjust("91001", "阿调", 10, NOW)
+        a2 = adj.adjust("91001", "阿调", -30, NOW + 1)
+        check("管理员可手动扣成负数且不受每日上限", a2["ok"] and a2["points"] == -20 and a2["level_after"] == -2 and a2["level_down"], str(a2))
+        a3 = adj.adjust("91001", "阿调", 5, NOW + 2)
+        check("管理员可手动加回正数", a3["ok"] and a3["points"] == -15 and a3["level_after"] == -1 and a3["level_up"], str(a3))
+
+        # ---------- 重置与损坏文件 ----------
+        check("重置单个用户", rp.reset("70001") and not rp.reset("70001"))
+        total = rp.reset_all()
+        check("重置全部返回人数", total == 2 and rp.top(10) == [], str(total))
+        bad = tmp / "bad.json"
+        bad.write_text("{ 这不是 JSON", encoding="utf-8")
+        bad_store = AffectionStore(bad)
+        check("损坏存档不崩溃，按空存档处理", bad_store.top(10) == [])
+        raw = {"version": 1, "users": {"80001": {"name": "老档", "points": 7}}}
+        (tmp / "old.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        old = AffectionStore(tmp / "old.json")
+        ch = old.chat("80001", "新名字", NOW, 0, 1, 0, 40)
+        check("缺少字段的旧存档可以迁移", ch["gain"] == 1 and old.get("80001")["points"] == 8 and old.get("80001")["name"] == "新名字", str(ch))
+
+    print()
+    print(f"结果：{PASS} 通过，{FAIL} 失败")
+    return 0 if FAIL == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
