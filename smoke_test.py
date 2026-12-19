@@ -1,0 +1,464 @@
+"""冒烟测试：造一套 astrbot 桩，真导入插件跑逻辑，不需要装 AstrBot。"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+
+HERE = Path(__file__).resolve().parent
+PLUGIN_NAME = "astrbot_plugin_affection"
+
+PASS = 0
+FAIL = 0
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"[OK] {name}")
+    else:
+        FAIL += 1
+        print(f"[X ] {name} -> {detail}")
+
+
+def build_stubs(tmp_root: Path):
+    mods: dict[str, object] = {}
+
+    pkg = types.ModuleType("astrbot")
+    pkg.__path__ = []
+    api = types.ModuleType("astrbot.api")
+    api.__path__ = []
+    core = types.ModuleType("astrbot.core")
+    core.__path__ = []
+    core_utils = types.ModuleType("astrbot.core.utils")
+    core_utils.__path__ = []
+    core_msg = types.ModuleType("astrbot.core.message")
+    core_msg.__path__ = []
+    core_agent = types.ModuleType("astrbot.core.agent")
+    core_agent.__path__ = []
+
+    logger_mod = types.ModuleType("astrbot.api.logger")
+    logger_mod.info = lambda *a, **k: None
+    logger_mod.warning = lambda *a, **k: None
+    logger_mod.error = lambda *a, **k: None
+    logger_mod.debug = lambda *a, **k: None
+    logger_mod.logger = logger_mod
+
+    comp_mod = types.ModuleType("astrbot.api.message_components")
+
+    class Plain:
+        type = "plain"
+
+        def __init__(self, text=""):
+            self.text = text
+
+    class At:
+        type = "at"
+
+        def __init__(self, qq="", name=""):
+            self.qq = qq
+            self.name = name
+
+    class Reply:
+        type = "reply"
+
+        def __init__(self, id="", sender_id="", sender_nickname=""):
+            self.id = id
+            self.sender_id = sender_id
+            self.sender_nickname = sender_nickname
+            self.chain = []
+            self.message_str = ""
+
+    comp_mod.Plain = Plain
+    comp_mod.At = At
+    comp_mod.Reply = Reply
+
+    event_mod = types.ModuleType("astrbot.api.event")
+    COMMANDS: list[str] = []
+    LLM_FILTERS: list = []
+
+    class Result:
+        def __init__(self, chain):
+            self.chain = list(chain or [])
+
+    class AstrMessageEvent:
+        def __init__(
+            self,
+            message_str="",
+            umo="aiocqhttp:group:1000",
+            components=None,
+            admin=False,
+            sender="1000",
+            sender_name="",
+        ):
+            self.message_str = message_str
+            self.unified_msg_origin = umo
+            self._admin = admin
+            self._sender = sender
+            self._sender_name = sender_name or sender
+            self.message_obj = types.SimpleNamespace(message=list(components or []))
+            self.sent_chains = []
+
+        def is_admin(self):
+            return self._admin
+
+        def get_sender_id(self):
+            return self._sender
+
+        def get_sender_name(self):
+            return self._sender_name
+
+        def plain_result(self, text):
+            return Result([Plain(text)])
+
+        def chain_result(self, chain):
+            return Result(chain)
+
+        async def send(self, chain):
+            self.sent_chains.append(chain)
+
+    class _Filter:
+        def command(self, name, *args, alias=None, **kwargs):
+            def deco(func):
+                COMMANDS.append(name)
+                for item in alias or []:
+                    COMMANDS.append(item)
+                return func
+
+            return deco
+
+        def on_llm_request(self, priority=100):
+            def deco(func):
+                LLM_FILTERS.append(func)
+                return func
+
+            return deco
+
+    event_mod.AstrMessageEvent = AstrMessageEvent
+    event_mod.filter = _Filter()
+
+    star_mod = types.ModuleType("astrbot.api.star")
+    REGISTERED: list = []
+
+    class Star:
+        def __init__(self, context=None):
+            self.context = context
+
+    class Context:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, umo, chain):
+            self.sent.append((umo, chain))
+
+    class StarTools:
+        @staticmethod
+        def get_data_dir(name):
+            target = tmp_root / "plugin_data" / name
+            target.mkdir(parents=True, exist_ok=True)
+            return str(target)
+
+    def register(*args, **kwargs):
+        def deco(cls):
+            REGISTERED.append((args, kwargs, cls))
+            return cls
+
+        return deco
+
+    star_mod.Star = Star
+    star_mod.Context = Context
+    star_mod.StarTools = StarTools
+    star_mod.register = register
+
+    path_mod = types.ModuleType("astrbot.core.utils.astrbot_path")
+    path_mod.get_astrbot_data_path = lambda: str(tmp_root)
+
+    agent_msg_mod = types.ModuleType("astrbot.core.agent.message")
+
+    class TextPart:
+        def __init__(self, text=""):
+            self.text = text
+
+    agent_msg_mod.TextPart = TextPart
+
+    for name, mod in {
+        "astrbot": pkg,
+        "astrbot.api": api,
+        "astrbot.api.logger": logger_mod,
+        "astrbot.api.message_components": comp_mod,
+        "astrbot.api.event": event_mod,
+        "astrbot.api.star": star_mod,
+        "astrbot.core": core,
+        "astrbot.core.utils": core_utils,
+        "astrbot.core.utils.astrbot_path": path_mod,
+        "astrbot.core.message": core_msg,
+        "astrbot.core.agent": core_agent,
+        "astrbot.core.agent.message": agent_msg_mod,
+    }.items():
+        sys.modules[name] = mod
+        mods[name] = mod
+
+    setattr(pkg, "api", api)
+    mods["COMMANDS"] = COMMANDS
+    mods["LLM_FILTERS"] = LLM_FILTERS
+    mods["REGISTERED"] = REGISTERED
+    mods["AstrMessageEvent"] = AstrMessageEvent
+    mods["Result"] = Result
+    mods["Plain"] = Plain
+    mods["At"] = At
+    mods["Reply"] = Reply
+    mods["TextPart"] = TextPart
+    return mods
+
+
+async def collect_text(gen) -> str:
+    parts = []
+    async for item in gen:
+        for comp in getattr(item, "chain", []) or []:
+            if getattr(comp, "type", "") == "plain":
+                parts.append(str(getattr(comp, "text", "") or ""))
+    return "".join(parts)
+
+
+async def main_async() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        mods = build_stubs(Path(td))
+        sys.path.insert(0, str(HERE.parent))
+        module = importlib.import_module(f"{PLUGIN_NAME}.main")
+
+        # ---------- 注册 ----------
+        registered = mods["REGISTERED"]
+        check("register 被调用", len(registered) == 1, str(len(registered)))
+        if registered:
+            args, _kwargs, cls = registered[0]
+            check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
+            check("版本号正确", args[3] == "1.1.0", str(args[3]))
+            check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
+
+        commands = set(mods["COMMANDS"])
+        expected = {
+            "好感度", "好感", "affection", "aff",
+            "签到", "sign", "checkin", "qiandao",
+            "贴贴", "贴", "tietie", "hug",
+            "送礼", "礼物", "gift", "songli",
+            "好感榜", "affectiontop", "好感排行",
+            "好感帮助", "affectionhelp", "好感说明",
+            "好感重置", "affectionreset", "重置好感",
+            "减好感", "扣好感", "减好感度", "affectionminus", "affminus",
+        }
+        check("命令和别名全部注册", expected <= commands, str(sorted(expected - commands)))
+        check("on_llm_request 过滤器注册", len(mods["LLM_FILTERS"]) == 1, str(len(mods["LLM_FILTERS"])))
+
+        Context = mods["astrbot.api.star"].Context
+        AstrMessageEvent = mods["AstrMessageEvent"]
+        At = mods["At"]
+        Reply = mods["Reply"]
+        TextPart = mods["TextPart"]
+
+        cfg = {
+            "enabled": True,
+            "auto_chat": True,
+            "chat_cooldown_sec": 300,
+            "chat_gain": 1,
+            "first_chat_bonus": 1,
+            "daily_cap": 40,
+            "signin_base": 2,
+            "signin_streak_bonus_max": 4,
+            "interact_cooldown_sec": 1800,
+            "interact_gain_min": 1,
+            "interact_gain_max": 1,
+            "inject_prompt": True,
+        }
+        plugin = module.AffectionPlugin(Context(), dict(cfg))
+        check("实例化成功", plugin is not None)
+        check("数据目录存在", Path(plugin.data_dir).is_dir())
+        check("初始存档为空", plugin.store.top(10) == [])
+
+        # ---------- LLM 请求：自动加分 + 提示注入 ----------
+        ev = AstrMessageEvent(message_str="你好呀", sender="10001", sender_name="小鱼")
+        req = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev, req)
+        check("首次聊天加分并注入", plugin.store.progress("10001")["points"] == 2, str(plugin.store.progress("10001")["points"]))
+        check("注入了好感度上下文", len(req.extra_user_content_parts) == 1 and isinstance(req.extra_user_content_parts[0], TextPart))
+        block = req.extra_user_content_parts[0].text if req.extra_user_content_parts else ""
+        check("上下文包含等级和氛围", "Lv.1" in block and "陌生" in block and "</affection_context>" in block, block)
+        check("上下文提示不要暴露分数", "不要" in block and "分数" in block)
+
+        req2 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev, req2)
+        check("冷却内不再加分但继续注入", plugin.store.progress("10001")["points"] == 2 and len(req2.extra_user_content_parts) == 1)
+
+        plugin.config["chat_cooldown_sec"] = 0
+        req3 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev, req3)
+        check("冷却为 0 时同一天只加基础分", plugin.store.progress("10001")["points"] == 3, str(plugin.store.progress("10001")["points"]))
+
+        plugin.config["inject_prompt"] = False
+        req4 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev, req4)
+        check("关闭注入后不再追加", req4.extra_user_content_parts == [])
+        check("关闭注入仍会正常累计聊天加分", plugin.store.progress("10001")["points"] == 4, str(plugin.store.progress("10001")["points"]))
+        plugin.config["inject_prompt"] = True
+
+        plugin.config["auto_chat"] = False
+        ev_new = AstrMessageEvent(message_str="在吗", sender="10002", sender_name="阿明")
+        req5 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev_new, req5)
+        check("关闭自动聊天后不建档", plugin.store.get("10002") is None)
+        check("关闭自动聊天仍会注入", len(req5.extra_user_content_parts) == 1)
+        plugin.config["auto_chat"] = True
+
+        # ---------- 自动扣好感 ----------
+        ev_bad = AstrMessageEvent(message_str="滚开，烦死了", sender="10003", sender_name="小坏")
+        req_bad = types.SimpleNamespace(extra_user_content_parts=[])
+        before_bad = plugin.store.progress("10003")["points"]
+        await plugin.on_llm_request(ev_bad, req_bad)
+        after_bad = plugin.store.progress("10003")["points"]
+        check("说难听话自动扣好感", after_bad == before_bad - 2, f"{before_bad} -> {after_bad}")
+        bad_block = req_bad.extra_user_content_parts[0].text if req_bad.extra_user_content_parts else ""
+        check("扣分提示注入冷淡提醒", " -2" in bad_block and "不高兴" in bad_block, bad_block)
+        check("扣分后仍注入上下文", len(req_bad.extra_user_content_parts) == 1)
+        req_bad2 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(AstrMessageEvent(message_str="滚", sender="10003", sender_name="小坏"), req_bad2)
+        check("自动扣分有冷却", plugin.store.progress("10003")["points"] == after_bad, str(plugin.store.progress("10003")["points"]))
+
+        # ---------- 管理员减好感 ----------
+        text = await collect_text(plugin.cmd_deduct(AstrMessageEvent(message_str="/减好感 3 81001", sender="80001", admin=False)))
+        check("非管理员不能减好感", "只有管理员" in text, text)
+        text = await collect_text(plugin.cmd_deduct(AstrMessageEvent(message_str="/减好感 abc", sender="80001", admin=True)))
+        check("减好感分数校验", "正整数" in text, text)
+        text = await collect_text(plugin.cmd_deduct(AstrMessageEvent(message_str="/减好感 3 81001", sender="80001", admin=True)))
+        check("管理员可按 QQ 号减好感", "已扣除" in text and "Lv.-1" in text and "别扭" in text, text)
+        text = await collect_text(plugin.cmd_deduct(AstrMessageEvent(message_str="/扣好感 100 81001", sender="80001", admin=True)))
+        check("减好感可扣成负数并提示降级", "已扣除" in text and "Lv.-3" in text and "讨厌" in text and "下降到了" in text, text)
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 81001", sender="81001")))
+        check("负数在好感度页面正常显示", "Lv.-3" in text and "讨厌" in text and "-103 分" in text, text)
+        text = await collect_text(plugin.cmd_help(AstrMessageEvent(message_str="/好感帮助", sender="10001")))
+        check("帮助包含减好感命令", "/减好感" in text and "/好人卡" not in text, text)
+
+        plugin.config["enabled"] = False
+        req6 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev, req6)
+        check("插件关闭时不注入", req6.extra_user_content_parts == [])
+        plugin.config["enabled"] = True
+
+        # ---------- 查看 ----------
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度", sender="10001", sender_name="小鱼")))
+        check("查看自己显示分数和头衔", "小鱼" in text and "Lv.1" in text and "4 分" in text and "进度" not in text, text)
+        check("查看自己显示进度条和今日", "▰" in text and "今日已获得" in text and "连续签到" in text, text)
+
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 小鱼", sender="10002", sender_name="阿明")))
+        check("按昵称查找已存档用户", "小鱼" in text and "4 分" in text, text)
+
+        text = await collect_text(
+            plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10002", sender_name="阿明", components=[At("20002", "阿明")]))
+        )
+        check("@ 指定目标", "阿明" in text and "0 分" in text, text)
+
+        text = await collect_text(
+            plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10002", sender_name="阿明", components=[Reply(sender_id="10001", sender_nickname="小鱼")]))
+        )
+        check("回复消息可查看对方", "小鱼" in text and "4 分" in text, text)
+
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 20002", sender="10002")))
+        check("按 QQ 号查看", "20002" in text and "0 分" in text, text)
+
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/aff 我", sender="10001", sender_name="小鱼")))
+        check("英文别名可用", "4 分" in text, text)
+
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 不存在的人", sender="10001")))
+        check("找不到目标有提示", "没有找到" in text, text)
+
+        # ---------- 签到 ----------
+        text = await collect_text(plugin.cmd_signin(AstrMessageEvent(message_str="/签到", sender="10001", sender_name="小鱼")))
+        check("签到成功并加分", "签到成功" in text and "好感度 +2" in text and "连续签到 1 天" in text and "6 分" in text, text)
+        text = await collect_text(plugin.cmd_signin(AstrMessageEvent(message_str="/checkin", sender="10001", sender_name="小鱼")))
+        check("重复签到被拦住", "已经签到过了" in text, text)
+
+        # ---------- 贴贴 ----------
+        before = plugin.store.progress("10001")["points"]
+        text = await collect_text(plugin.cmd_interact(AstrMessageEvent(message_str="/贴贴", sender="10001", sender_name="小鱼")))
+        after = plugin.store.progress("10001")["points"]
+        check("贴贴成功加分", after == before + 1 and "好感度 +1" in text, text)
+        text = await collect_text(plugin.cmd_interact(AstrMessageEvent(message_str="/贴贴", sender="10001", sender_name="小鱼")))
+        check("贴贴冷却提示", "再来贴贴" in text and "别急" in text, text)
+
+        # ---------- 送礼 ----------
+        text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/送礼 奶茶", sender="10001", sender_name="小鱼")))
+        check("送礼成功", "好感度 +3" in text and "奶茶" in text, text)
+        text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/送礼 奶茶", sender="10001", sender_name="小鱼")))
+        check("同种礼物当天限一次", "已经送过奶茶" in text, text)
+        text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/送礼", sender="10001", sender_name="小鱼")))
+        check("不带参数列出礼物", "一束花" in text and "手写信" in text and "/送礼 奶茶" in text, text)
+        text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/送礼 大白菜", sender="10001", sender_name="小鱼")))
+        check("未知礼物有提示", "没有「大白菜」" in text, text)
+
+        # ---------- 排行榜与帮助 ----------
+        text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/礼物 手写信", sender="20002", sender_name="阿明")))
+        check("给第二个人送礼建档", plugin.store.progress("20002")["points"] == 5, text)
+        text = await collect_text(plugin.cmd_top(AstrMessageEvent(message_str="/好感榜", sender="10001")))
+        check("排行榜包含两个人", "小鱼" in text and "阿明" in text and "好感榜" in text, text)
+        check("排行榜按分数排序", text.find("小鱼") < text.find("阿明"), text)
+        text = await collect_text(plugin.cmd_help(AstrMessageEvent(message_str="/好感帮助", sender="10001")))
+        check("帮助包含命令和礼物", "/签到" in text and "/送礼" in text and "🎁" not in text and "一束花" in text, text)
+
+        # ---------- 重置 ----------
+        text = await collect_text(plugin.cmd_reset(AstrMessageEvent(message_str="/好感重置", sender="10001", admin=False, components=[At("20002", "阿明")])))
+        check("非管理员不能重置", "只有管理员" in text, text)
+        text = await collect_text(plugin.cmd_reset(AstrMessageEvent(message_str="好感重置", sender="90001", admin=True, components=[At("20002", "阿明")])))
+        check("管理员重置指定用户", "已重置" in text and "阿明" in text and plugin.store.get("20002") is None, text)
+        text = await collect_text(plugin.cmd_reset(AstrMessageEvent(message_str="/好感重置 20002", sender="90001", admin=True)))
+        check("重置不存在的记录", "没有找到" in text, text)
+        text = await collect_text(plugin.cmd_reset(AstrMessageEvent(message_str="/好感重置 全部", sender="90001", admin=True)))
+        check("清空全部需要确认", "需要确认" in text and len(plugin.store.top(10)) > 0, text)
+        text = await collect_text(plugin.cmd_reset(AstrMessageEvent(message_str="/好感重置 全部 确认", sender="90001", admin=True)))
+        check("确认后清空全部", "已清空全部" in text and plugin.store.top(10) == [], text)
+
+        # ---------- 关闭开关 ----------
+        plugin.config["enabled"] = False
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度", sender="10001")))
+        check("关闭后命令提示已关闭", "关掉了" in text, text)
+        plugin.config["enabled"] = True
+
+        # ---------- 升级提示 ----------
+        cfg2 = {
+            "chat_cooldown_sec": 0,
+            "chat_gain": 14,
+            "first_chat_bonus": 0,
+            "daily_cap": 100,
+        }
+        plugin2 = module.AffectionPlugin(Context(), dict(cfg2))
+        ev_up = AstrMessageEvent(message_str="嗨", sender="30003", sender_name="小升")
+        r1 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin2.on_llm_request(ev_up, r1)
+        r2 = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin2.on_llm_request(ev_up, r2)
+        block2 = r2.extra_user_content_parts[0].text if r2.extra_user_content_parts else ""
+        check("升级时注入升级提醒", "Lv.2" in block2 and "面熟" in block2 and "升到了" in block2, block2)
+
+        # ---------- 配置容错与保存 ----------
+        plugin3 = module.AffectionPlugin(Context(), {"enabled": "yes", "chat_gain": "abc", "daily_cap": -5})
+        s = plugin3._settings()
+        check("配置容错", s.enabled is True and s.chat_gain == 1 and s.daily_cap == 0, str(s))
+        await plugin.terminate()
+        check("存档文件已写入", Path(plugin.store.path).is_file())
+
+        print()
+        print(f"结果：{PASS} 通过，{FAIL} 失败")
+        return 0 if FAIL == 0 else 1
+
+
+def main() -> int:
+    return asyncio.run(main_async())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
