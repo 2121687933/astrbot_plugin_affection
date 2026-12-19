@@ -1,23 +1,27 @@
-"""机器人心情：优先读「鱼的心」的状态，没装时从机器人回复语气估算。"""
+"""机器人内置心情系统：不读取其他插件，按自己的心情慢慢波动。"""
 
 from __future__ import annotations
 
 import json
+import os
+import random
+import threading
 import time
 from pathlib import Path
 
-BOND_INTIMATE_AT = 66.0
-BOND_CLOSE_AT = 62.0
+MOOD_VERSION = 1
 
-MODE_LABELS = {
-    "calm": "日常",
-    "wronged": "委屈",
-    "angry": "生气",
-    "afraid": "害怕",
-    "shut": "回避",
-}
+# (最低分, 标签, 模式, 语气提示)
+MOOD_LEVELS = (
+    (70.0, "超级开心", "elated", "心情特别好，语气轻快，愿意多聊两句。"),
+    (40.0, "开心", "happy", "心情不错，语气自然轻快一点。"),
+    (15.0, "还不错", "good", "心情平稳偏好，可以温和热情一些。"),
+    (-15.0, "平静", "calm", "心情平平淡淡，正常聊天就好。"),
+    (-40.0, "有点低落", "low", "心情有点低落，话少一点，语气安静些。"),
+    (-70.0, "低落", "sad", "心情低落，语气偏安静，不太想多说话。"),
+    (-float("inf"), "生闷气", "gloomy", "心情不太好，句子短一点，带点小情绪，但别迁怒。"),
+)
 
-# 没有鱼心状态时的兜底：看机器人自己的回复语气，不看用户说了什么
 POSITIVE_WORDS = {
     "开心": 3.0,
     "高兴": 2.0,
@@ -63,93 +67,20 @@ def _num(value, default: float = 0.0) -> float:
         return default
 
 
-def _clamp(value: float, lo: float = 0.0, hi: float = 100.0) -> float:
-    return max(lo, min(hi, value))
+def mood_label(score: float) -> tuple[str, str, str]:
+    """把心情分映射成（标签, 模式, 语气提示）。"""
+    s = _num(score, 0.0)
+    for threshold, label, mode, hint in MOOD_LEVELS:
+        if s >= threshold:
+            return label, mode, hint
+    return "生闷气", "gloomy", "心情不太好，句子短一点，带点小情绪，但别迁怒。"
 
 
-def read_fish_state(path: str | Path | None) -> dict | None:
-    """读取「鱼的心」state.json；不存在或损坏时返回 None。"""
-    if not path:
-        return None
-    try:
-        state_path = Path(path)
-        if not state_path.is_file():
-            return None
-        with open(state_path, "r", encoding="utf-8") as f:
-            state = json.load(f)
-        return state if isinstance(state, dict) else None
-    except Exception:
-        return None
-
-
-def fish_mood(state: dict | None) -> dict | None:
-    """从鱼心状态算出心情分（-∞~+∞）和心情标签。"""
-    if not isinstance(state, dict):
-        return None
-    drives = state.get("drives")
-    if not isinstance(drives, dict):
-        return None
-    try:
-        stress = _clamp(_num(drives.get("stress", 50.0), 50.0))
-        fatigue = _clamp(_num(drives.get("fatigue", 50.0), 50.0))
-        attachment = _clamp(_num(drives.get("attachment", 50.0), 50.0))
-        intimacy = _clamp(_num(drives.get("intimacy", 50.0), 50.0))
-        joy = _clamp(_num(drives.get("joy", 50.0), 50.0))
-        social = _clamp(_num(drives.get("social", 50.0), 50.0))
-        reflection = _clamp(_num(drives.get("reflection", 50.0), 50.0))
-        curiosity = _clamp(_num(drives.get("curiosity", 50.0), 50.0))
-        blame = max(0.0, _num(state.get("blame_pressure", 0.0), 0.0))
-        mode = str(state.get("mode") or "calm").strip().lower()
-    except Exception:
-        return None
-
-    if stress >= 50:
-        base_label = "紧绷"
-    elif fatigue >= 65:
-        base_label = "累了"
-    elif attachment >= BOND_INTIMATE_AT and intimacy >= BOND_INTIMATE_AT:
-        base_label = "黏人"
-    elif attachment >= BOND_CLOSE_AT:
-        base_label = "想亲近"
-    elif joy >= 74:
-        base_label = "开心"
-    elif reflection >= 65:
-        base_label = "走神"
-    elif curiosity >= 66:
-        base_label = "好奇"
-    else:
-        base_label = "日常"
-    mode_label = MODE_LABELS.get(mode, "日常")
-    label = mode_label if mode != "calm" else base_label
-
-    score = (
-        (joy - 50.0) * 1.0
-        + (intimacy - 50.0) * 1.0
-        + (attachment - 50.0) * 0.8
-        + (social - 50.0) * 0.4
-        - (stress - 20.0) * 1.2
-        - (fatigue - 30.0) * 0.8
-        - blame * 1.5
-    )
-    if mode == "wronged":
-        score -= 10.0
-    elif mode == "angry":
-        score -= 25.0
-    elif mode in ("afraid", "shut"):
-        score -= 30.0
-    return {
-        "score": round(score, 2),
-        "label": label,
-        "mode": mode,
-        "source": "fish_heart",
-    }
-
-
-def text_mood(text: str) -> dict | None:
-    """兜底：按机器人回复语气估算心情；没有明显语气时返回 None。"""
+def tone_score(text: str) -> float:
+    """看机器人自己的回复语气，返回 -12~12 左右的语气分。"""
     low = str(text or "").casefold()
     if not low:
-        return None
+        return 0.0
     total = 0.0
     for word, weight in POSITIVE_WORDS.items():
         if word in low:
@@ -157,14 +88,7 @@ def text_mood(text: str) -> dict | None:
     for word, weight in NEGATIVE_WORDS.items():
         if word in low:
             total -= weight
-    if total == 0:
-        return None
-    return {
-        "score": round(total * 5.0, 2),
-        "label": "开心" if total > 0 else "不高兴",
-        "mode": "",
-        "source": "reply_tone",
-    }
+    return round(max(-12.0, min(12.0, total * 1.5)), 2)
 
 
 def mood_delta(score: float, scale: int = 10) -> int:
@@ -176,16 +100,117 @@ def mood_delta(score: float, scale: int = 10) -> int:
     return -int(-q + 0.5)
 
 
-def detect_mood(
-    state_path: str | Path | None,
-    response_text: str = "",
-    scale: int = 10,
-) -> dict | None:
-    """优先鱼心状态；没有可用状态时退回回复语气。"""
-    mood = fish_mood(read_fish_state(state_path))
-    if mood is None:
-        mood = text_mood(response_text)
-    if mood is None:
-        return None
-    mood["delta"] = mood_delta(mood["score"], scale)
-    return mood
+class MoodEngine:
+    """全局内置心情：持久化在插件自己的 mood.json 里。"""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        self.state = self._default_state()
+        self.load()
+
+    @staticmethod
+    def _default_state() -> dict:
+        return {
+            "version": MOOD_VERSION,
+            "score": 0.0,
+            "updated_at": 0.0,
+            "total_updates": 0,
+            "last_delta": 0,
+            "last_tone": 0.0,
+            "last_event": 0.0,
+        }
+
+    def load(self) -> None:
+        with self._lock:
+            self.state = self._default_state()
+            if not self.path.is_file():
+                return
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                return
+            if not isinstance(data, dict):
+                return
+            self.state["score"] = _num(data.get("score"), 0.0)
+            self.state["updated_at"] = _num(data.get("updated_at"), 0.0)
+            self.state["total_updates"] = int(data.get("total_updates", 0) or 0)
+            self.state["last_delta"] = int(data.get("last_delta", 0) or 0)
+            self.state["last_tone"] = _num(data.get("last_tone"), 0.0)
+            self.state["last_event"] = _num(data.get("last_event"), 0.0)
+
+    def save(self) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            payload = {"version": MOOD_VERSION, **self.state}
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            score = _num(self.state.get("score"), 0.0)
+            label, mode, hint = mood_label(score)
+            return {
+                "score": round(score, 2),
+                "label": label,
+                "mode": mode,
+                "hint": hint,
+                "delta": int(self.state.get("last_delta", 0) or 0),
+                "updated_at": _num(self.state.get("updated_at"), 0.0),
+                "total_updates": int(self.state.get("total_updates", 0) or 0),
+            }
+
+    def set_score(self, score: float, now: float | None = None) -> dict:
+        """直接设置心情分（测试或调试用）。"""
+        with self._lock:
+            self.state["score"] = round(_num(score, 0.0), 2)
+            self.state["updated_at"] = float(time.time() if now is None else now)
+            self.save()
+            return self.snapshot()
+
+    def update(
+        self,
+        response_text: str = "",
+        now: float | None = None,
+        scale: int = 10,
+        rng: random.Random | None = None,
+    ) -> dict:
+        """回复后让心情自己波动一次，并算出这次的好感度变化。"""
+        now = float(time.time() if now is None else now)
+        r = rng or random
+        with self._lock:
+            prev = _num(self.state.get("score"), 0.0)
+            prev_at = _num(self.state.get("updated_at"), 0.0)
+            hours = max(0.0, now - prev_at) / 3600.0 if prev_at else 0.0
+            if hours > 0:
+                prev *= 0.94 ** min(hours, 48.0)  # 时间会把情绪慢慢冲淡
+
+            tone = tone_score(response_text)
+            roll = r.random()
+            if roll < 0.15:
+                event = r.uniform(-14.0, -4.0)
+            elif roll < 0.30:
+                event = r.uniform(4.0, 14.0)
+            else:
+                event = r.uniform(-3.0, 3.0)
+
+            # 心情惯性 + 自己回复的语气 + 自己冒出来的小波动；不设固定上下限
+            new_score = prev * 0.78 + tone * 0.65 + event
+            delta = mood_delta(new_score, scale)
+            self.state.update(
+                {
+                    "score": round(new_score, 2),
+                    "updated_at": now,
+                    "total_updates": int(self.state.get("total_updates", 0) or 0) + 1,
+                    "last_delta": delta,
+                    "last_tone": tone,
+                    "last_event": round(event, 2),
+                }
+            )
+            self.save()
+            snap = self.snapshot()
+            snap.update({"tone": tone, "event": round(event, 2)})
+            return snap
