@@ -4,30 +4,15 @@
     "description": "启用好感度插件",
     "default": true
   },
-  "auto_chat": {
+  "auto_mood": {
     "type": "bool",
-    "description": "日常聊天自动加好感：每次和机器人聊天都有机会加分（受冷却和每日上限约束）",
+    "description": "机器人回复后，按它自己的心情自动加减好感度（不靠关键词，不设上限）",
     "default": true
   },
-  "chat_cooldown_sec": {
+  "mood_scale": {
     "type": "int",
-    "description": "聊天加好感的冷却时间（秒）。设为 0 表示每句话都加",
-    "default": 300
-  },
-  "chat_gain": {
-    "type": "int",
-    "description": "每次聊天增加的好感度（受每日上限约束）",
-    "default": 1
-  },
-  "first_chat_bonus": {
-    "type": "int",
-    "description": "每天第一次聊天额外增加的好感度",
-    "default": 1
-  },
-  "daily_cap": {
-    "type": "int",
-    "description": "每人每天最多获得多少好感度，设为 0 表示不限制",
-    "default": 40
+    "description": "心情分换算好感度的除数：数值越小，一次心情变化加减得越多（默认 10）",
+    "default": 10
   },
   "signin_base": {
     "type": "int",
@@ -56,37 +41,12 @@
   },
   "inject_prompt": {
     "type": "bool",
-    "description": "把当前好感度和相处氛围悄悄告诉机器人，让它调整称呼和语气",
+    "description": "把当前好感度、相处氛围和心情悄悄告诉机器人，让它调整称呼和语气",
     "default": true
   },
   "top_limit": {
     "type": "int",
     "description": "「/好感榜」最多显示多少人",
     "default": 10
-  },
-  "auto_penalty": {
-    "type": "bool",
-    "description": "日常聊天时，对方说了难听的话自动扣好感度（可扣成负数）",
-    "default": true
-  },
-  "penalty_cooldown_sec": {
-    "type": "int",
-    "description": "自动扣好感的冷却时间（秒）",
-    "default": 300
-  },
-  "penalty_amount": {
-    "type": "int",
-    "description": "每次自动扣多少好感度",
-    "default": 2
-  },
-  "penalty_daily_cap": {
-    "type": "int",
-    "description": "每人每天最多被扣多少好感度，设为 0 表示不限制",
-    "default": 20
-  },
-  "penalty_keywords": {
-    "type": "list",
-    "description": "触发自动扣好感度的词；任何一条出现在消息里就算命中，可以自行增删",
-    "default": ["滚", "滚开", "闭嘴", "讨厌你", "烦死了", "你有病", "废物", "垃圾", "不想理你", "去死", "别烦我", "恶心"]
   }
 }
