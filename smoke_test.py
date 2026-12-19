@@ -84,6 +84,7 @@ def build_stubs(tmp_root: Path):
     event_mod = types.ModuleType("astrbot.api.event")
     COMMANDS: list[str] = []
     LLM_FILTERS: list = []
+    REGEX_FILTERS: list = []
 
     class Result:
         def __init__(self, chain):
@@ -106,6 +107,10 @@ def build_stubs(tmp_root: Path):
             self._sender_name = sender_name or sender
             self.message_obj = types.SimpleNamespace(message=list(components or []))
             self.sent_chains = []
+            self.stopped = False
+
+        def stop_event(self):
+            self.stopped = True
 
         def is_admin(self):
             return self._admin
@@ -138,6 +143,13 @@ def build_stubs(tmp_root: Path):
         def on_llm_request(self, priority=100):
             def deco(func):
                 LLM_FILTERS.append(func)
+                return func
+
+            return deco
+
+        def regex(self, pattern, *args, **kwargs):
+            def deco(func):
+                REGEX_FILTERS.append((pattern, func))
                 return func
 
             return deco
@@ -209,6 +221,7 @@ def build_stubs(tmp_root: Path):
     setattr(pkg, "api", api)
     mods["COMMANDS"] = COMMANDS
     mods["LLM_FILTERS"] = LLM_FILTERS
+    mods["REGEX_FILTERS"] = REGEX_FILTERS
     mods["REGISTERED"] = REGISTERED
     mods["AstrMessageEvent"] = AstrMessageEvent
     mods["Result"] = Result
@@ -240,7 +253,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.1.0", str(args[3]))
+            check("版本号正确", args[3] == "1.1.1", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -256,6 +269,13 @@ async def main_async() -> int:
         }
         check("命令和别名全部注册", expected <= commands, str(sorted(expected - commands)))
         check("on_llm_request 过滤器注册", len(mods["LLM_FILTERS"]) == 1, str(len(mods["LLM_FILTERS"])))
+        check("无空格减好感正则注册", len(mods["REGEX_FILTERS"]) == 1, str(len(mods["REGEX_FILTERS"])))
+        if mods["REGEX_FILTERS"]:
+            import re as _re
+
+            pattern = mods["REGEX_FILTERS"][0][0]
+            check("粘连正则能匹配减好感度100", bool(_re.match(pattern, "减好感度100 3885005166")))
+            check("粘连正则不抢带空格命令", not bool(_re.match(pattern, "减好感 100 3885005166")))
 
         Context = mods["astrbot.api.star"].Context
         AstrMessageEvent = mods["AstrMessageEvent"]
@@ -339,6 +359,18 @@ async def main_async() -> int:
         check("管理员可按 QQ 号减好感", "已扣除" in text and "Lv.-1" in text and "别扭" in text, text)
         text = await collect_text(plugin.cmd_deduct(AstrMessageEvent(message_str="/扣好感 100 81001", sender="80001", admin=True)))
         check("减好感可扣成负数并提示降级", "已扣除" in text and "Lv.-3" in text and "讨厌" in text and "下降到了" in text, text)
+        ev_glued = AstrMessageEvent(message_str="/减好感度100 81002", sender="80001", admin=True)
+        text = await collect_text(plugin.cmd_deduct_glued(ev_glued))
+        check(
+            "无空格减好感度100可用并停止事件",
+            "已扣除" in text and "81002" in text and ev_glued.stopped
+            and plugin.store.progress("81002")["points"] == -100,
+            text,
+        )
+        text = await collect_text(plugin.cmd_deduct_glued(AstrMessageEvent(message_str="扣好感度50 81002", sender="80001", admin=True)))
+        check("无空格扣好感度50也可用", "已扣除" in text and plugin.store.progress("81002")["points"] == -150, text)
+        text = await collect_text(plugin.cmd_deduct_glued(AstrMessageEvent(message_str="/减好感 5 81002", sender="80001", admin=True)))
+        check("带空格的命令不被粘连正则重复处理", text == "", text)
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 81001", sender="81001")))
         check("负数在好感度页面正常显示", "Lv.-3" in text and "讨厌" in text and "-103 分" in text, text)
         text = await collect_text(plugin.cmd_help(AstrMessageEvent(message_str="/好感帮助", sender="10001")))
