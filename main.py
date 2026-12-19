@@ -20,13 +20,13 @@ from .affection.cards import (
     progress_bar,
     resolve_gift,
 )
-from .affection.mood import detect_mood
+from .affection.mood import MoodEngine
 from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
 PLUGIN_DESC = "会记住每次聊天，慢慢攒出好感度"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -102,6 +102,7 @@ class AffectionPlugin(Star):
         self.config = config if isinstance(config, dict) else {}
         self.data_dir = _data_root(PLUGIN_NAME)
         self.store = AffectionStore(self.data_dir / "affection.json")
+        self.mood = MoodEngine(self.data_dir / "mood.json")
         self.rng = random.Random()
 
     # ---------- 配置 ----------
@@ -279,31 +280,6 @@ class AffectionPlugin(Star):
             parts.append(f"{g['emoji']} {g['name']} +{g['points']}")
         return "｜".join(parts)
 
-    def _mood_state_path(self) -> Path:
-        candidates = []
-        try:
-            candidates.append(Path(self.data_dir).parent / "astrbot_plugin_fish_heart" / "state.json")
-        except Exception:
-            pass
-        try:
-            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-
-            candidates.append(
-                Path(get_astrbot_data_path())
-                / "plugin_data"
-                / "astrbot_plugin_fish_heart"
-                / "state.json"
-            )
-        except Exception:
-            pass
-        for path in candidates:
-            try:
-                if path.is_file():
-                    return path
-            except Exception:
-                continue
-        return candidates[0] if candidates else Path("")
-
     @staticmethod
     def _response_text(response) -> str:
         raw = ""
@@ -327,12 +303,14 @@ class AffectionPlugin(Star):
         return str(raw).strip()
 
     @staticmethod
-    def _view_text(info: dict) -> str:
+    def _view_text(info: dict, mood: dict | None = None) -> str:
         lines = [
             f"【好感度】{info['name']}",
             f"Lv.{info['level']}「{info['title']}」· {info['points']} 分",
             f"{progress_bar(info['progress'])} {int(round(info['progress'] * 100))}%",
         ]
+        if mood and mood.get("label"):
+            lines.append(f"机器人当前心情：{mood['label']}")
         if info["next"] is None:
             lines.append("已经是最高等级啦，你们的关系稳稳的。")
         else:
@@ -367,6 +345,8 @@ class AffectionPlugin(Star):
             )
         if mood and mood.get("label"):
             lines.append(f"你现在的心情：{mood['label']}。")
+            if mood.get("hint"):
+                lines.append(f"按这个心情来回复：{mood['hint']}")
         if info.get("last_mood_label"):
             delta = int(info.get("last_mood_delta", 0) or 0)
             sign = "+" if delta > 0 else ""
@@ -405,7 +385,7 @@ class AffectionPlugin(Star):
             return
         try:
             info = self.store.progress(uid, self._name(event), time.time())
-            mood = detect_mood(self._mood_state_path(), "", cfg.mood_scale)
+            mood = self.mood.snapshot()
             self._inject(req, self._prompt_block(info, mood=mood))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[好感度] 提示注入失败：%s", exc)
@@ -413,15 +393,16 @@ class AffectionPlugin(Star):
     @filter.on_llm_response()
     async def on_llm_response(self, event: AstrMessageEvent, response) -> None:
         cfg = self._settings()
-        if not cfg.enabled or not cfg.auto_mood:
+        if not cfg.enabled:
             return
         uid = self._uid(event)
         if not uid:
             return
         try:
+            now = time.time()
             text = self._response_text(response)
-            mood = detect_mood(self._mood_state_path(), text, cfg.mood_scale)
-            if not mood:
+            mood = self.mood.update(text, now, cfg.mood_scale, self.rng)
+            if not cfg.auto_mood:
                 return
             delta = int(mood.get("delta") or 0)
             if delta == 0:
@@ -431,12 +412,12 @@ class AffectionPlugin(Star):
                 self._name(event),
                 delta,
                 str(mood.get("label", "")),
-                time.time(),
+                now,
             )
             logger.info(
-                "[好感度] 心情=%s（%s） 好感度 %+d，当前 %s 分",
+                "[好感度] 内置心情=%s（%.1f 分） 好感度 %+d，当前 %s 分",
                 mood.get("label", ""),
-                mood.get("source", ""),
+                float(mood.get("score", 0.0) or 0.0),
                 delta,
                 res.get("points", ""),
             )
@@ -531,7 +512,7 @@ class AffectionPlugin(Star):
             yield event.plain_result(err)
             return
         info = self.store.progress(uid, name)
-        yield event.plain_result(self._view_text(info))
+        yield event.plain_result(self._view_text(info, self.mood.snapshot()))
 
     async def _impl_signin(self, event: AstrMessageEvent):
         cfg = self._settings()
@@ -664,7 +645,7 @@ class AffectionPlugin(Star):
             "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
             "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
             "/好感帮助 — 显示这段说明\n\n"
-            "机器人回复时会按自己的心情自动增减好感度（开心了可能加，不开心了可能扣），"
+            "插件内置了机器人心情系统：每次回复后会按它自己的心情自动增减好感度，"
             "不靠关键词触发，也不设每天上限，好感度可以变成负数。"
             "签到、贴贴、送礼也会加好感度，同样没有每日上限。等级越高，机器人会越亲近。\n"
             "礼物：" + self._gift_catalog()
@@ -781,5 +762,9 @@ class AffectionPlugin(Star):
     async def terminate(self):
         try:
             self.store.save()
+        except Exception:
+            pass
+        try:
+            self.mood.save()
         except Exception:
             pass
