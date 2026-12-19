@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import sys
 import tempfile
 import types
@@ -84,6 +85,7 @@ def build_stubs(tmp_root: Path):
     event_mod = types.ModuleType("astrbot.api.event")
     COMMANDS: list[str] = []
     LLM_FILTERS: list = []
+    RESPONSE_FILTERS: list = []
     REGEX_FILTERS: list = []
 
     class Result:
@@ -143,6 +145,13 @@ def build_stubs(tmp_root: Path):
         def on_llm_request(self, priority=100):
             def deco(func):
                 LLM_FILTERS.append(func)
+                return func
+
+            return deco
+
+        def on_llm_response(self, priority=100):
+            def deco(func):
+                RESPONSE_FILTERS.append(func)
                 return func
 
             return deco
@@ -221,6 +230,7 @@ def build_stubs(tmp_root: Path):
     setattr(pkg, "api", api)
     mods["COMMANDS"] = COMMANDS
     mods["LLM_FILTERS"] = LLM_FILTERS
+    mods["RESPONSE_FILTERS"] = RESPONSE_FILTERS
     mods["REGEX_FILTERS"] = REGEX_FILTERS
     mods["REGISTERED"] = REGISTERED
     mods["AstrMessageEvent"] = AstrMessageEvent
@@ -253,7 +263,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.1.2", str(args[3]))
+            check("版本号正确", args[3] == "1.2.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -270,6 +280,7 @@ async def main_async() -> int:
         }
         check("命令和别名全部注册", expected <= commands, str(sorted(expected - commands)))
         check("on_llm_request 过滤器注册", len(mods["LLM_FILTERS"]) == 1, str(len(mods["LLM_FILTERS"])))
+        check("on_llm_response 过滤器注册", len(mods["RESPONSE_FILTERS"]) == 1, str(len(mods["RESPONSE_FILTERS"])))
         check("无空格加减好感正则注册", len(mods["REGEX_FILTERS"]) == 2, str(len(mods["REGEX_FILTERS"])))
         if len(mods["REGEX_FILTERS"]) >= 2:
             import re as _re
@@ -290,11 +301,8 @@ async def main_async() -> int:
 
         cfg = {
             "enabled": True,
-            "auto_chat": True,
-            "chat_cooldown_sec": 300,
-            "chat_gain": 1,
-            "first_chat_bonus": 1,
-            "daily_cap": 40,
+            "auto_mood": True,
+            "mood_scale": 10,
             "signin_base": 2,
             "signin_streak_bonus_max": 4,
             "interact_cooldown_sec": 1800,
@@ -307,11 +315,11 @@ async def main_async() -> int:
         check("数据目录存在", Path(plugin.data_dir).is_dir())
         check("初始存档为空", plugin.store.top(10) == [])
 
-        # ---------- LLM 请求：自动加分 + 提示注入 ----------
+        # ---------- LLM 请求：只注入提示，不再自动加减 ----------
         ev = AstrMessageEvent(message_str="你好呀", sender="10001", sender_name="小鱼")
         req = types.SimpleNamespace(extra_user_content_parts=[])
         await plugin.on_llm_request(ev, req)
-        check("首次聊天加分并注入", plugin.store.progress("10001")["points"] == 2, str(plugin.store.progress("10001")["points"]))
+        check("普通聊天不再自动加好感", plugin.store.progress("10001")["points"] == 0, str(plugin.store.progress("10001")["points"]))
         check("注入了好感度上下文", len(req.extra_user_content_parts) == 1 and isinstance(req.extra_user_content_parts[0], TextPart))
         block = req.extra_user_content_parts[0].text if req.extra_user_content_parts else ""
         check("上下文包含等级和氛围", "Lv.1" in block and "陌生" in block and "</affection_context>" in block, block)
@@ -319,41 +327,83 @@ async def main_async() -> int:
 
         req2 = types.SimpleNamespace(extra_user_content_parts=[])
         await plugin.on_llm_request(ev, req2)
-        check("冷却内不再加分但继续注入", plugin.store.progress("10001")["points"] == 2 and len(req2.extra_user_content_parts) == 1)
-
-        plugin.config["chat_cooldown_sec"] = 0
-        req3 = types.SimpleNamespace(extra_user_content_parts=[])
-        await plugin.on_llm_request(ev, req3)
-        check("冷却为 0 时同一天只加基础分", plugin.store.progress("10001")["points"] == 3, str(plugin.store.progress("10001")["points"]))
+        check("重复聊天仍不加分但继续注入", plugin.store.progress("10001")["points"] == 0 and len(req2.extra_user_content_parts) == 1)
 
         plugin.config["inject_prompt"] = False
         req4 = types.SimpleNamespace(extra_user_content_parts=[])
         await plugin.on_llm_request(ev, req4)
         check("关闭注入后不再追加", req4.extra_user_content_parts == [])
-        check("关闭注入仍会正常累计聊天加分", plugin.store.progress("10001")["points"] == 4, str(plugin.store.progress("10001")["points"]))
         plugin.config["inject_prompt"] = True
 
-        plugin.config["auto_chat"] = False
-        ev_new = AstrMessageEvent(message_str="在吗", sender="10002", sender_name="阿明")
-        req5 = types.SimpleNamespace(extra_user_content_parts=[])
-        await plugin.on_llm_request(ev_new, req5)
-        check("关闭自动聊天后不建档", plugin.store.get("10002") is None)
-        check("关闭自动聊天仍会注入", len(req5.extra_user_content_parts) == 1)
-        plugin.config["auto_chat"] = True
+        # ---------- 心情驱动自动加减 ----------
+        fish_path = Path(plugin.data_dir).parent / "astrbot_plugin_fish_heart" / "state.json"
 
-        # ---------- 自动扣好感 ----------
-        ev_bad = AstrMessageEvent(message_str="滚开，烦死了", sender="10003", sender_name="小坏")
-        req_bad = types.SimpleNamespace(extra_user_content_parts=[])
-        before_bad = plugin.store.progress("10003")["points"]
-        await plugin.on_llm_request(ev_bad, req_bad)
-        after_bad = plugin.store.progress("10003")["points"]
-        check("说难听话自动扣好感", after_bad == before_bad - 2, f"{before_bad} -> {after_bad}")
-        bad_block = req_bad.extra_user_content_parts[0].text if req_bad.extra_user_content_parts else ""
-        check("扣分提示注入冷淡提醒", " -2" in bad_block and "不高兴" in bad_block, bad_block)
-        check("扣分后仍注入上下文", len(req_bad.extra_user_content_parts) == 1)
-        req_bad2 = types.SimpleNamespace(extra_user_content_parts=[])
-        await plugin.on_llm_request(AstrMessageEvent(message_str="滚", sender="10003", sender_name="小坏"), req_bad2)
-        check("自动扣分有冷却", plugin.store.progress("10003")["points"] == after_bad, str(plugin.store.progress("10003")["points"]))
+        def write_fish(drives, mode="calm", blame=0.0):
+            fish_path.parent.mkdir(parents=True, exist_ok=True)
+            fish_path.write_text(
+                json.dumps(
+                    {"drives": drives, "mode": mode, "blame_pressure": blame},
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+        happy_drives = {
+            "joy": 90.0,
+            "intimacy": 80.0,
+            "attachment": 80.0,
+            "social": 70.0,
+            "stress": 10.0,
+            "fatigue": 10.0,
+        }
+        angry_drives = {
+            "joy": 10.0,
+            "intimacy": 10.0,
+            "attachment": 10.0,
+            "social": 10.0,
+            "stress": 90.0,
+            "fatigue": 90.0,
+        }
+        write_fish(happy_drives)
+        resp = types.SimpleNamespace(result_chain=None, completion_text="今天好开心呀")
+        ev_pos = AstrMessageEvent(message_str="嗨", sender="10003", sender_name="小美")
+        await plugin.on_llm_response(ev_pos, resp)
+        pos_points = plugin.store.progress("10003")["points"]
+        check("开心心情自动加好感", pos_points == 13, str(pos_points))
+        await plugin.on_llm_response(ev_pos, resp)
+        check(
+            "连续回复按心情继续加分（无冷却/无上限）",
+            plugin.store.progress("10003")["points"] == 26,
+            str(plugin.store.progress("10003")["points"]),
+        )
+        req_pos = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev_pos, req_pos)
+        block_pos = req_pos.extra_user_content_parts[0].text if req_pos.extra_user_content_parts else ""
+        check("上下文带心情和上次变化", "你现在的心情" in block_pos and "+13" in block_pos, block_pos)
+        plugin.config["auto_mood"] = False
+        await plugin.on_llm_response(ev_pos, resp)
+        check("关闭心情自动加减后不变", plugin.store.progress("10003")["points"] == 26)
+        plugin.config["auto_mood"] = True
+        write_fish(angry_drives, mode="angry", blame=80.0)
+        ev_neg = AstrMessageEvent(message_str="滚开，烦死了", sender="10004", sender_name="小坏")
+        await plugin.on_llm_response(
+            ev_neg,
+            types.SimpleNamespace(result_chain=None, completion_text="哼，不想理你"),
+        )
+        neg_points = plugin.store.progress("10004")["points"]
+        check("坏心情自动扣好感并可成负数", neg_points < 0, str(neg_points))
+        req_neg = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev_neg, req_neg)
+        check("关键词不再触发自动扣分", plugin.store.progress("10004")["points"] == neg_points)
+        check("心情低谷仍注入上下文", len(req_neg.extra_user_content_parts) == 1)
+        # 回复语气兜底：没有鱼心状态时按回复本身心情
+        fish_path.unlink()
+        ev_fallback = AstrMessageEvent(message_str="嗯", sender="10005", sender_name="小语")
+        await plugin.on_llm_response(
+            ev_fallback,
+            types.SimpleNamespace(result_chain=None, completion_text="好耶，太好了，谢谢你"),
+        )
+        check("没有鱼心状态时按回复语气加分", plugin.store.progress("10005")["points"] > 0, str(plugin.store.progress("10005")["points"]))
 
         # ---------- 管理员减好感 ----------
         text = await collect_text(plugin.cmd_deduct(AstrMessageEvent(message_str="/减好感 3 81001", sender="80001", admin=False)))
@@ -412,11 +462,11 @@ async def main_async() -> int:
 
         # ---------- 查看 ----------
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度", sender="10001", sender_name="小鱼")))
-        check("查看自己显示分数和头衔", "小鱼" in text and "Lv.1" in text and "4 分" in text and "进度" not in text, text)
-        check("查看自己显示进度条和今日", "▰" in text and "今日已获得" in text and "连续签到" in text, text)
+        check("查看自己显示分数和头衔", "小鱼" in text and "Lv.1" in text and "0 分" in text and "进度" not in text, text)
+        check("查看自己显示进度条和今日", "▱" in text and "今日已获得" in text and "连续签到" in text, text)
 
-        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 小鱼", sender="10002", sender_name="阿明")))
-        check("按昵称查找已存档用户", "小鱼" in text and "4 分" in text, text)
+        text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 小美", sender="10002", sender_name="阿明")))
+        check("按昵称查找已存档用户", "小美" in text and "26 分" in text, text)
 
         text = await collect_text(
             plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10002", sender_name="阿明", components=[At("20002", "阿明")]))
@@ -424,22 +474,22 @@ async def main_async() -> int:
         check("@ 指定目标", "阿明" in text and "0 分" in text, text)
 
         text = await collect_text(
-            plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10002", sender_name="阿明", components=[Reply(sender_id="10001", sender_nickname="小鱼")]))
+            plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10002", sender_name="阿明", components=[Reply(sender_id="10003", sender_nickname="小美")]))
         )
-        check("回复消息可查看对方", "小鱼" in text and "4 分" in text, text)
+        check("回复消息可查看对方", "小美" in text and "26 分" in text, text)
 
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 20002", sender="10002")))
         check("按 QQ 号查看", "20002" in text and "0 分" in text, text)
 
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/aff 我", sender="10001", sender_name="小鱼")))
-        check("英文别名可用", "4 分" in text, text)
+        check("英文别名可用", "0 分" in text, text)
 
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 不存在的人", sender="10001")))
         check("找不到目标有提示", "没有找到" in text, text)
 
         # ---------- 签到 ----------
         text = await collect_text(plugin.cmd_signin(AstrMessageEvent(message_str="/签到", sender="10001", sender_name="小鱼")))
-        check("签到成功并加分", "签到成功" in text and "好感度 +2" in text and "连续签到 1 天" in text and "6 分" in text, text)
+        check("签到成功并加分", "签到成功" in text and "好感度 +2" in text and "连续签到 1 天" in text and "2 分" in text, text)
         text = await collect_text(plugin.cmd_signin(AstrMessageEvent(message_str="/checkin", sender="10001", sender_name="小鱼")))
         check("重复签到被拦住", "已经签到过了" in text, text)
 
@@ -490,24 +540,21 @@ async def main_async() -> int:
 
         # ---------- 升级提示 ----------
         cfg2 = {
-            "chat_cooldown_sec": 0,
-            "chat_gain": 14,
-            "first_chat_bonus": 0,
-            "daily_cap": 100,
+            "signin_base": 20,
+            "signin_streak_bonus_max": 0,
         }
         plugin2 = module.AffectionPlugin(Context(), dict(cfg2))
         ev_up = AstrMessageEvent(message_str="嗨", sender="30003", sender_name="小升")
-        r1 = types.SimpleNamespace(extra_user_content_parts=[])
-        await plugin2.on_llm_request(ev_up, r1)
+        await collect_text(plugin2.cmd_signin(ev_up))
         r2 = types.SimpleNamespace(extra_user_content_parts=[])
         await plugin2.on_llm_request(ev_up, r2)
         block2 = r2.extra_user_content_parts[0].text if r2.extra_user_content_parts else ""
-        check("升级时注入升级提醒", "Lv.2" in block2 and "面熟" in block2 and "升到了" in block2, block2)
+        check("升级后上下文显示新等级", "Lv.2" in block2 and "面熟" in block2, block2)
 
         # ---------- 配置容错与保存 ----------
-        plugin3 = module.AffectionPlugin(Context(), {"enabled": "yes", "chat_gain": "abc", "daily_cap": -5})
+        plugin3 = module.AffectionPlugin(Context(), {"enabled": "yes", "mood_scale": "abc"})
         s = plugin3._settings()
-        check("配置容错", s.enabled is True and s.chat_gain == 1 and s.daily_cap == 0, str(s))
+        check("配置容错", s.enabled is True and s.mood_scale == 10, str(s))
         await plugin.terminate()
         check("存档文件已写入", Path(plugin.store.path).is_file())
 
