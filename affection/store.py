@@ -32,8 +32,10 @@ _DEFAULTS = {
     "daily_gain": 0,
     "daily_loss": 0,
     "daily_loss_date": "",
-    "last_penalty_at": 0,
-    "total_penalties": 0,
+    "last_mood_label": "",
+    "last_mood_delta": 0,
+    "last_mood_at": 0,
+    "total_mood_adjusts": 0,
     "gifts": {},
 }
 
@@ -101,28 +103,16 @@ class AffectionStore:
             rec["daily_date"] = today
             rec["daily_gain"] = 0
 
-    @classmethod
-    def _remaining(cls, rec: dict, today: str, daily_cap: int) -> int | None:
-        """当天还能拿多少分；None 表示不限制。"""
-        cls._start_day(rec, today)
-        if daily_cap <= 0:
-            return None
-        return max(0, int(daily_cap) - int(rec.get("daily_gain", 0) or 0))
-
-    def _grant(self, rec: dict, amount: int, today: str, daily_cap: int, now: float) -> tuple[int, bool]:
-        """加分并受每日上限限制，返回 (实际加分, 是否被上限截断)。"""
+    def _grant(self, rec: dict, amount: int, today: str, now: float) -> int:
+        """加分，不设每日上限。"""
         amount = max(0, int(amount))
         if amount <= 0:
-            return 0, False
-        remaining = self._remaining(rec, today, daily_cap)
-        if remaining is not None and remaining <= 0:
-            return 0, True
-        gain = amount if remaining is None else min(amount, remaining)
-        capped = remaining is not None and gain < amount
-        rec["points"] = int(rec.get("points", 0) or 0) + gain
-        rec["daily_gain"] = int(rec.get("daily_gain", 0) or 0) + gain
+            return 0
+        self._start_day(rec, today)
+        rec["points"] = int(rec.get("points", 0) or 0) + amount
+        rec["daily_gain"] = int(rec.get("daily_gain", 0) or 0) + amount
         rec["updated_at"] = now
-        return gain, capped
+        return amount
 
     @staticmethod
     def _touch(rec: dict, now: float) -> None:
@@ -160,7 +150,10 @@ class AffectionStore:
                 "total_signins": int(rec.get("total_signins", 0) or 0) if isinstance(rec, dict) else 0,
                 "total_interacts": int(rec.get("total_interacts", 0) or 0) if isinstance(rec, dict) else 0,
                 "total_gifts": int(rec.get("total_gifts", 0) or 0) if isinstance(rec, dict) else 0,
-                "total_penalties": int(rec.get("total_penalties", 0) or 0) if isinstance(rec, dict) else 0,
+                "last_mood_label": (rec.get("last_mood_label") if isinstance(rec, dict) else "") or "",
+                "last_mood_delta": int(rec.get("last_mood_delta", 0) or 0) if isinstance(rec, dict) else 0,
+                "last_mood_at": float(rec.get("last_mood_at", 0) or 0) if isinstance(rec, dict) else 0.0,
+                "total_mood_adjusts": int(rec.get("total_mood_adjusts", 0) or 0) if isinstance(rec, dict) else 0,
             }
 
     def top(self, limit: int = 10) -> list[dict]:
@@ -220,7 +213,6 @@ class AffectionStore:
         cooldown_sec: int,
         base_gain: int,
         first_bonus: int,
-        daily_cap: int,
     ) -> dict:
         """普通聊天加好感：有冷却，首次聊天有额外奖励。"""
         now = float(now)
@@ -230,7 +222,6 @@ class AffectionStore:
             rec["total_chats"] = int(rec.get("total_chats", 0) or 0) + 1
             before = level_info(int(rec.get("points", 0) or 0))["level"]
             gain = 0
-            capped = False
             first_today = False
             last_at = float(rec.get("last_chat_at", 0) or 0)
             if cooldown_sec <= 0 or now - last_at >= cooldown_sec:
@@ -238,7 +229,7 @@ class AffectionStore:
                 if rec.get("last_chat_date") != today:
                     first_today = True
                     amount += max(0, int(first_bonus))
-                gain, capped = self._grant(rec, amount, today, daily_cap, now)
+                gain = self._grant(rec, amount, today, now)
                 rec["last_chat_at"] = now
                 rec["last_chat_date"] = today
             self._touch(rec, now)
@@ -248,7 +239,6 @@ class AffectionStore:
                 "ok": True,
                 "gain": gain,
                 "first_today": first_today,
-                "capped": capped,
                 "level_before": before,
                 "level_after": after,
                 "level_up": after > before,
@@ -263,7 +253,6 @@ class AffectionStore:
         cooldown_sec: int,
         gain_min: int,
         gain_max: int,
-        daily_cap: int,
         rng: random.Random | None = None,
     ) -> dict:
         now = float(now)
@@ -287,17 +276,7 @@ class AffectionStore:
             hi = max(lo, int(gain_max))
             r = rng or random
             amount = r.randint(lo, hi)
-            gain, capped = self._grant(rec, amount, today, daily_cap, now)
-            if gain <= 0:
-                return {
-                    "ok": False,
-                    "reason": "capped",
-                    "gain": 0,
-                    "capped": True,
-                    "points": int(rec.get("points", 0) or 0),
-                    "level_before": before,
-                    "level_after": before,
-                }
+            gain = self._grant(rec, amount, today, now)
             rec["last_interact_at"] = now
             rec["total_interacts"] = int(rec.get("total_interacts", 0) or 0) + 1
             self._touch(rec, now)
@@ -306,7 +285,6 @@ class AffectionStore:
             return {
                 "ok": True,
                 "gain": gain,
-                "capped": capped,
                 "level_before": before,
                 "level_after": after,
                 "level_up": after > before,
@@ -320,7 +298,6 @@ class AffectionStore:
         now: float,
         base: int,
         bonus_max: int,
-        daily_cap: int,
     ) -> dict:
         now = float(now)
         today = _date(now)
@@ -342,7 +319,7 @@ class AffectionStore:
                 streak = int(rec.get("signin_streak", 0) or 0) + 1
             bonus = min(max(0, streak - 1), max(0, int(bonus_max)))
             amount = max(0, int(base)) + bonus
-            gain, capped = self._grant(rec, amount, today, daily_cap, now)
+            gain = self._grant(rec, amount, today, now)
             rec["last_signin_date"] = today
             rec["signin_streak"] = streak
             rec["total_signins"] = int(rec.get("total_signins", 0) or 0) + 1
@@ -352,7 +329,6 @@ class AffectionStore:
             return {
                 "ok": True,
                 "gain": gain,
-                "capped": capped,
                 "streak": streak,
                 "bonus": bonus,
                 "points": int(rec.get("points", 0) or 0),
@@ -367,7 +343,6 @@ class AffectionStore:
         name: str,
         gift_key: str,
         now: float,
-        daily_cap: int,
     ) -> dict:
         now = float(now)
         today = _date(now)
@@ -389,16 +364,7 @@ class AffectionStore:
                     "points": int(rec.get("points", 0) or 0),
                     "level": before,
                 }
-            gain, capped = self._grant(rec, int(gift["points"]), today, daily_cap, now)
-            if gain <= 0:
-                return {
-                    "ok": False,
-                    "reason": "capped",
-                    "gain": 0,
-                    "capped": True,
-                    "points": int(rec.get("points", 0) or 0),
-                    "level": before,
-                }
+            gain = self._grant(rec, int(gift["points"]), today, now)
             gifts[gift_key] = today
             rec["total_gifts"] = int(rec.get("total_gifts", 0) or 0) + 1
             self._touch(rec, now)
@@ -407,80 +373,56 @@ class AffectionStore:
             return {
                 "ok": True,
                 "gain": gain,
-                "capped": capped,
                 "points": int(rec.get("points", 0) or 0),
                 "level_before": before,
                 "level_after": after,
                 "level_up": after > before,
             }
 
-    def penalty(
-        self,
-        uid: str,
-        name: str,
-        now: float,
-        cooldown_sec: int,
-        amount: int,
-        daily_loss_cap: int,
-    ) -> dict:
-        """负面言论扣好感度：有冷却，受每日扣分上限限制，可以扣成负数。"""
+    def mood_adjust(self, uid: str, name: str, delta: int, label: str, now: float) -> dict:
+        """按机器人心情加减好感度：不设每日上限、没有冷却，可以扣成负数。"""
+        delta = int(delta)
         now = float(now)
         today = _date(now)
         with self._lock:
             rec = self._ensure(uid, name, now)
             before_points = int(rec.get("points", 0) or 0)
             before_level = level_info(before_points)["level"]
-            last_at = float(rec.get("last_penalty_at", 0) or 0)
-            if cooldown_sec > 0 and last_at > 0 and now - last_at < cooldown_sec:
-                wait = int(cooldown_sec - (now - last_at)) + 1
+            if delta == 0:
                 return {
                     "ok": False,
-                    "reason": "cooldown",
-                    "wait": max(1, wait),
-                    "loss": 0,
+                    "reason": "neutral",
+                    "delta": 0,
                     "points": before_points,
                     "level_before": before_level,
                     "level_after": before_level,
                 }
-            if rec.get("daily_loss_date") != today:
-                rec["daily_loss_date"] = today
-                rec["daily_loss"] = 0
-            loss_today = int(rec.get("daily_loss", 0) or 0)
-            amt = max(1, int(amount))
-            capped = False
-            if daily_loss_cap > 0:
-                remain = max(0, daily_loss_cap - loss_today)
-                if remain <= 0:
-                    return {
-                        "ok": False,
-                        "reason": "capped",
-                        "capped": True,
-                        "loss": 0,
-                        "points": before_points,
-                        "level_before": before_level,
-                        "level_after": before_level,
-                    }
-                if amt > remain:
-                    amt = remain
-                    capped = True
-            after_points = before_points - amt
+            after_points = before_points + delta
             rec["points"] = after_points
-            rec["daily_loss"] = loss_today + amt
-            rec["last_penalty_at"] = now
-            rec["total_penalties"] = int(rec.get("total_penalties", 0) or 0) + 1
+            if delta > 0:
+                self._start_day(rec, today)
+                rec["daily_gain"] = int(rec.get("daily_gain", 0) or 0) + delta
+            else:
+                if rec.get("daily_loss_date") != today:
+                    rec["daily_loss_date"] = today
+                    rec["daily_loss"] = 0
+                rec["daily_loss"] = int(rec.get("daily_loss", 0) or 0) + (-delta)
+            rec["last_mood_label"] = str(label or "")
+            rec["last_mood_delta"] = delta
+            rec["last_mood_at"] = now
+            rec["total_mood_adjusts"] = int(rec.get("total_mood_adjusts", 0) or 0) + 1
             rec["updated_at"] = now
             after_level = level_info(after_points)["level"]
             self.save()
             return {
                 "ok": True,
-                "loss": amt,
-                "delta": -amt,
-                "capped": capped,
+                "delta": delta,
+                "mood_label": str(label or ""),
                 "points": after_points,
                 "level_before": before_level,
                 "level_after": after_level,
-                "level_down": after_level < before_level,
                 "level_up": after_level > before_level,
+                "level_down": after_level < before_level,
             }
 
     def adjust(self, uid: str, name: str, delta: int, now: float) -> dict:
