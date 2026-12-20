@@ -18,6 +18,7 @@ from .affection.cards import (
     gift_line,
     interact_line,
     progress_bar,
+    relationship_tone,
     resolve_gift,
 )
 from .affection.mood import MoodEngine
@@ -25,8 +26,8 @@ from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
-PLUGIN_DESC = "会自己感受、自主判断关系变化的好感度插件"
-PLUGIN_VERSION = "1.4.0"
+PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀的好感度插件"
+PLUGIN_VERSION = "1.5.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -43,6 +44,24 @@ ADD_ALIASES = {"加好感度", "增加好感", "affectionplus", "affplus"}
 GLUED_ADD_RE = re.compile(
     r"(?i)^/?\s*(?:加好感度|加好感|增加好感度|增加好感|affectionplus|affplus)(\d+)(?:\s+(.*))?$",
 )
+
+
+def _cmd_pattern(command: str, aliases: set[str]) -> re.Pattern[str]:
+    """匹配带不带 / 的命令；只匹配命令本身或命令加空格参数，避免误伤普通聊天。"""
+    words = sorted({command, *aliases}, key=len, reverse=True)
+    joined = "|".join(re.escape(w) for w in words)
+    return re.compile(rf"(?i)^/?\s*(?:{joined})(?:\s+(.*))?$")
+
+
+VIEW_RE = _cmd_pattern("好感度", VIEW_ALIASES)
+SIGN_RE = _cmd_pattern("签到", SIGN_ALIASES)
+INTERACT_RE = _cmd_pattern("贴贴", INTERACT_ALIASES)
+GIFT_RE = _cmd_pattern("送礼", GIFT_ALIASES)
+TOP_RE = _cmd_pattern("好感榜", TOP_ALIASES)
+HELP_RE = _cmd_pattern("好感帮助", HELP_ALIASES)
+RESET_RE = _cmd_pattern("好感重置", RESET_ALIASES)
+ADD_RE = _cmd_pattern("加好感", ADD_ALIASES)
+DEDUCT_RE = _cmd_pattern("减好感", DEDUCT_ALIASES)
 
 
 def _data_root(name: str) -> Path:
@@ -374,6 +393,7 @@ class AffectionPlugin(Star):
             "<affection_context>",
             f"你和对方当前的好感度：{info['points']} 分（Lv.{info['level']}「{info['title']}」）。",
             f"当前相处氛围：{info['hint']}",
+            f"关系语气（必须遵守）：{relationship_tone(info['points'], info['level'])}",
         ]
         if info["next"] is not None:
             lines.append(f"距离下一级「{info['next_title']}」还差 {info['to_next']} 分。")
@@ -599,43 +619,51 @@ class AffectionPlugin(Star):
 
     # ---------- 命令入口 ----------
 
-    @filter.command("好感度", alias=VIEW_ALIASES)
+    @filter.regex(VIEW_RE.pattern)
     async def cmd_view(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_view(event):
             yield line
 
-    @filter.command("签到", alias=SIGN_ALIASES)
+    @filter.regex(SIGN_RE.pattern)
     async def cmd_signin(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_signin(event):
             yield line
 
-    @filter.command("贴贴", alias=INTERACT_ALIASES)
+    @filter.regex(INTERACT_RE.pattern)
     async def cmd_interact(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_interact(event):
             yield line
 
-    @filter.command("送礼", alias=GIFT_ALIASES)
+    @filter.regex(GIFT_RE.pattern)
     async def cmd_gift(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_gift(event):
             yield line
 
-    @filter.command("好感榜", alias=TOP_ALIASES)
+    @filter.regex(TOP_RE.pattern)
     async def cmd_top(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_top(event):
             yield line
 
-    @filter.command("好感帮助", alias=HELP_ALIASES)
+    @filter.regex(HELP_RE.pattern)
     async def cmd_help(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_help(event):
             yield line
 
-    @filter.command("好感重置", alias=RESET_ALIASES)
+    @filter.regex(RESET_RE.pattern)
     async def cmd_reset(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_reset(event):
             yield line
 
-    @filter.command("减好感", alias=DEDUCT_ALIASES)
+    @filter.regex(DEDUCT_RE.pattern)
     async def cmd_deduct(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_deduct(event):
             yield line
 
@@ -653,8 +681,9 @@ class AffectionPlugin(Star):
         async for line in self._impl_deduct(event, raw):
             yield line
 
-    @filter.command("加好感", alias=ADD_ALIASES)
+    @filter.regex(ADD_RE.pattern)
     async def cmd_add(self, event: AstrMessageEvent):
+        event.stop_event()
         async for line in self._impl_add(event):
             yield line
 
@@ -817,10 +846,12 @@ class AffectionPlugin(Star):
             "/好感重置 @人|全部 确认 — 管理员重置好感度\n"
             "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
             "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
-            "/好感帮助 — 显示这段说明\n\n"
+            "/好感帮助 — 显示这段说明\n"
+            "所有指令都可以不带 / 直接发，例如「贴贴」「签到」「送礼 奶茶」「好感度」。\n\n"
             "插件内置了机器人心情系统：它会感受对话和关系，按自己的心情自动增减好感度；"
             "聊天时还会自主判断，用工具主动加/减好感度或改变心情，不靠关键词，没有上限，可以变成负数。"
-            "签到、贴贴、送礼也会加好感度，同样没有每日上限。等级越高，机器人会越亲近。\n"
+            "签到、贴贴、送礼也会加好感度，同样没有每日上限。\n"
+            "关系越好，机器人越亲近、越会撒娇；关系越差，说话越带刺、越恶毒，像语言尖刀。\n"
             "礼物：" + self._gift_catalog()
         )
 
