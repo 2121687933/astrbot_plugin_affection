@@ -88,6 +88,7 @@ def build_stubs(tmp_root: Path):
     LLM_FILTERS: list = []
     RESPONSE_FILTERS: list = []
     REGEX_FILTERS: list = []
+    LLM_TOOLS: list[str] = []
 
     class Result:
         def __init__(self, chain):
@@ -111,9 +112,16 @@ def build_stubs(tmp_root: Path):
             self.message_obj = types.SimpleNamespace(message=list(components or []))
             self.sent_chains = []
             self.stopped = False
+            self._extras: dict = {}
 
         def stop_event(self):
             self.stopped = True
+
+        def set_extra(self, key, value):
+            self._extras[key] = value
+
+        def get_extra(self, key, default=None):
+            return self._extras.get(key, default)
 
         def is_admin(self):
             return self._admin
@@ -160,6 +168,13 @@ def build_stubs(tmp_root: Path):
         def regex(self, pattern, *args, **kwargs):
             def deco(func):
                 REGEX_FILTERS.append((pattern, func))
+                return func
+
+            return deco
+
+        def llm_tool(self, name=None, *args, **kwargs):
+            def deco(func):
+                LLM_TOOLS.append(name or getattr(func, "__name__", ""))
                 return func
 
             return deco
@@ -233,6 +248,7 @@ def build_stubs(tmp_root: Path):
     mods["LLM_FILTERS"] = LLM_FILTERS
     mods["RESPONSE_FILTERS"] = RESPONSE_FILTERS
     mods["REGEX_FILTERS"] = REGEX_FILTERS
+    mods["LLM_TOOLS"] = LLM_TOOLS
     mods["REGISTERED"] = REGISTERED
     mods["AstrMessageEvent"] = AstrMessageEvent
     mods["Result"] = Result
@@ -264,7 +280,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.3.0", str(args[3]))
+            check("版本号正确", args[3] == "1.4.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -283,6 +299,11 @@ async def main_async() -> int:
         check("on_llm_request 过滤器注册", len(mods["LLM_FILTERS"]) == 1, str(len(mods["LLM_FILTERS"])))
         check("on_llm_response 过滤器注册", len(mods["RESPONSE_FILTERS"]) == 1, str(len(mods["RESPONSE_FILTERS"])))
         check("无空格加减好感正则注册", len(mods["REGEX_FILTERS"]) == 2, str(len(mods["REGEX_FILTERS"])))
+        check(
+            "机器人自主工具注册",
+            set(mods["LLM_TOOLS"]) >= {"adjust_affection", "adjust_mood"},
+            str(mods["LLM_TOOLS"]),
+        )
         if len(mods["REGEX_FILTERS"]) >= 2:
             import re as _re
 
@@ -303,6 +324,7 @@ async def main_async() -> int:
         cfg = {
             "enabled": True,
             "auto_mood": True,
+            "agent_tools": True,
             "mood_scale": 10,
             "signin_base": 2,
             "signin_streak_bonus_max": 4,
@@ -444,6 +466,59 @@ async def main_async() -> int:
         text = await collect_text(plugin.cmd_help(AstrMessageEvent(message_str="/好感帮助", sender="10001")))
         check("帮助包含加减好感命令", "/减好感" in text and "/加好感" in text and "/好人卡" not in text, text)
 
+        # ---------- 机器人自主工具 ----------
+        ev_agent = AstrMessageEvent(message_str="谢谢你一直陪着我", sender="91001", sender_name="阿伴")
+        text = await plugin.tool_adjust_affection(ev_agent, 25, "聊得很开心")
+        check(
+            "机器人可自主加好感且无上限",
+            "好感度变化了 +25" in text and plugin.store.progress("91001")["points"] == 25,
+            text,
+        )
+        check("自主调整会标记本轮事件", plugin._get_extra(ev_agent, "affection_agent_adjusted", False) is True)
+        req_agent = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin.on_llm_request(ev_agent, req_agent)
+        block_agent = req_agent.extra_user_content_parts[0].text if req_agent.extra_user_content_parts else ""
+        check(
+            "上下文包含自主印象和工具指引",
+            "你对TA最近的印象" in block_agent and "聊得很开心" in block_agent
+            and "adjust_affection" in block_agent and "你记得关于TA的印象" in block_agent,
+            block_agent,
+        )
+        points_before = plugin.store.progress("91001")["points"]
+        plugin.rng = random.Random(11)
+        await plugin.on_llm_response(ev_agent, types.SimpleNamespace(result_chain=None, completion_text="今天好开心呀，太好了"))
+        check(
+            "自主调整的同一轮跳过心情自动加减",
+            plugin.store.progress("91001")["points"] == points_before,
+            str(plugin.store.progress("91001")["points"]),
+        )
+        ev_agent2 = AstrMessageEvent(message_str="我再也不想和你说话了", sender="91001", sender_name="阿伴")
+        text = await plugin.tool_adjust_affection(ev_agent2, -500, "很失望")
+        check(
+            "机器人可自主大额扣成负数",
+            "好感度变化了 -500" in text and plugin.store.progress("91001")["points"] == -475,
+            text,
+        )
+        text = await plugin.tool_adjust_affection(ev_agent2, 0, "先记一笔观察")
+        check(
+            "delta 为 0 时只保存印象",
+            "好感度没有变化" in text and plugin.store.progress("91001")["points"] == -475
+            and plugin.store.progress("91001")["last_agent_reason"] == "先记一笔观察",
+            text,
+        )
+        plugin.mood.set_score(0)
+        text = await plugin.tool_adjust_mood(ev_agent2, 50, "被夸得有点开心")
+        mood_now = plugin.mood.snapshot()
+        check(
+            "机器人可自主调整心情",
+            "开心" in text and mood_now["score"] == 50 and mood_now["reason"] == "被夸得有点开心",
+            text,
+        )
+        plugin.config["agent_tools"] = False
+        text = await plugin.tool_adjust_affection(ev_agent2, 10, "试试")
+        check("关闭自主工具后不再调整", "未开启" in text, text)
+        plugin.config["agent_tools"] = True
+
         plugin.config["enabled"] = False
         req6 = types.SimpleNamespace(extra_user_content_parts=[])
         await plugin.on_llm_request(ev, req6)
@@ -544,7 +619,7 @@ async def main_async() -> int:
         # ---------- 配置容错与保存 ----------
         plugin3 = module.AffectionPlugin(Context(), {"enabled": "yes", "mood_scale": "abc"})
         s = plugin3._settings()
-        check("配置容错", s.enabled is True and s.mood_scale == 10, str(s))
+        check("配置容错", s.enabled is True and s.mood_scale == 10 and s.agent_tools is True, str(s))
         await plugin.terminate()
         check("存档文件已写入", Path(plugin.store.path).is_file())
         check("心情文件已写入", Path(plugin.mood.path).is_file())
