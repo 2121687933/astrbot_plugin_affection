@@ -17,6 +17,7 @@ from affection.cards import (  # noqa: E402
     interact_line,
     level_info,
     progress_bar,
+    relationship_tone,
     resolve_gift,
 )
 from affection.mood import (  # noqa: E402
@@ -74,6 +75,17 @@ def main() -> int:
     neg4 = level_info(-151)
     check("负分 -151 是 Lv.-4 仇视", neg4["level"] == -4 and neg4["title"] == "仇视", str(neg4))
     check("超出范围仍是最高级", level_info(99999)["level"] == 9)
+
+    # ---------- 按关系调整语气 ----------
+    tone_high = relationship_tone(700, 9)
+    tone_mid = relationship_tone(100, 4)
+    tone_neg1 = relationship_tone(-1, level_info(-1)["level"])
+    tone_neg3 = relationship_tone(-100, level_info(-100)["level"])
+    tone_neg4 = relationship_tone(-200, level_info(-200)["level"])
+    check("关系好会提示撒娇亲近", "撒娇" in tone_high and "亲近" in tone_high, tone_high)
+    check("关系普通不会撒娇", "不要撒娇" in tone_mid or "克制" in tone_mid, tone_mid)
+    check("关系差会提示说话带刺", "恶毒" in tone_neg1 or "带刺" in tone_neg1, tone_neg1)
+    check("关系越差提示越恶毒", "恶毒" in tone_neg3 and "恶毒" in tone_neg4 and "仇视" in tone_neg4, tone_neg4)
 
     # ---------- 进度条与礼物 ----------
     bar0 = progress_bar(0, 10)
