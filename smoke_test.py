@@ -280,7 +280,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.4.0", str(args[3]))
+            check("版本号正确", args[3] == "1.5.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -295,21 +295,35 @@ async def main_async() -> int:
             "减好感", "扣好感", "减好感度", "affectionminus", "affminus",
             "加好感", "加好感度", "增加好感", "affectionplus", "affplus",
         }
-        check("命令和别名全部注册", expected <= commands, str(sorted(expected - commands)))
+        patterns = [item[0] for item in mods["REGEX_FILTERS"]]
+        import re as _re
+
+        check("不再依赖 / 命令过滤", commands == set(), str(commands))
+        check("命令正则全部注册", len(patterns) == 11, str(len(patterns)))
+        check(
+            "命令和别名都被正则覆盖",
+            all(any(_re.search(_re.escape(item), p) for p in patterns) for item in expected),
+            str([item for item in expected if not any(_re.search(_re.escape(item), p) for p in patterns)]),
+        )
         check("on_llm_request 过滤器注册", len(mods["LLM_FILTERS"]) == 1, str(len(mods["LLM_FILTERS"])))
         check("on_llm_response 过滤器注册", len(mods["RESPONSE_FILTERS"]) == 1, str(len(mods["RESPONSE_FILTERS"])))
-        check("无空格加减好感正则注册", len(mods["REGEX_FILTERS"]) == 2, str(len(mods["REGEX_FILTERS"])))
         check(
             "机器人自主工具注册",
             set(mods["LLM_TOOLS"]) >= {"adjust_affection", "adjust_mood"},
             str(mods["LLM_TOOLS"]),
         )
-        if len(mods["REGEX_FILTERS"]) >= 2:
-            import re as _re
-
-            patterns = [item[0] for item in mods["REGEX_FILTERS"]]
-            deduct_pattern = next((p for p in patterns if "减好感" in p), "")
-            add_pattern = next((p for p in patterns if "加好感" in p), "")
+        if len(patterns) >= 11:
+            view_pattern = next((p for p in patterns if "好感度" in p), "")
+            interact_pattern = next((p for p in patterns if "贴贴" in p), "")
+            sign_pattern = next((p for p in patterns if "签到" in p), "")
+            deduct_pattern = next((p for p in patterns if "减好感" in p and r"(\d+)" in p), "")
+            add_pattern = next((p for p in patterns if "加好感" in p and r"(\d+)" in p), "")
+            check("贴贴不带斜杠也能匹配", bool(_re.match(interact_pattern, "贴贴")))
+            check("贴贴带斜杠也匹配", bool(_re.match(interact_pattern, "/贴贴")))
+            check("普通句子不会误触贴贴", not bool(_re.match(interact_pattern, "今天想贴贴")))
+            check("签到不带斜杠也能匹配", bool(_re.match(sign_pattern, "签到")))
+            check("子串不会误触命令", not bool(_re.match(sign_pattern, "签到是什么")))
+            check("好感度不带斜杠也能匹配", bool(_re.match(view_pattern, "好感度")) and bool(_re.match(view_pattern, "好感度 20002")))
             check("粘连正则能匹配减好感度100", bool(_re.match(deduct_pattern, "减好感度100 3885005166")))
             check("粘连正则不抢带空格命令", not bool(_re.match(deduct_pattern, "减好感 100 3885005166")))
             check("粘连正则能匹配加好感度100", bool(_re.match(add_pattern, "加好感度100 3885005166")))
