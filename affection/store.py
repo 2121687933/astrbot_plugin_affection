@@ -36,6 +36,11 @@ _DEFAULTS = {
     "last_mood_delta": 0,
     "last_mood_at": 0,
     "total_mood_adjusts": 0,
+    "last_agent_reason": "",
+    "last_agent_delta": 0,
+    "last_agent_at": 0,
+    "total_agent_adjusts": 0,
+    "agent_notes": [],
     "gifts": {},
 }
 
@@ -81,8 +86,9 @@ class AffectionStore:
         key = str(uid)
         rec = self.users.get(key)
         if not isinstance(rec, dict):
-            rec = dict(_DEFAULTS)
+            rec = copy.deepcopy(_DEFAULTS)
             rec["gifts"] = {}
+            rec["agent_notes"] = []
             rec["name"] = name or key
             rec["created_at"] = now
             rec["updated_at"] = now
@@ -91,6 +97,8 @@ class AffectionStore:
             for k, default in _DEFAULTS.items():
                 if k not in rec or (k == "gifts" and not isinstance(rec.get(k), dict)):
                     rec[k] = copy.deepcopy(default)
+            if not isinstance(rec.get("agent_notes"), list):
+                rec["agent_notes"] = []
             if name:
                 rec["name"] = name
         if not rec.get("name"):
@@ -154,6 +162,13 @@ class AffectionStore:
                 "last_mood_delta": int(rec.get("last_mood_delta", 0) or 0) if isinstance(rec, dict) else 0,
                 "last_mood_at": float(rec.get("last_mood_at", 0) or 0) if isinstance(rec, dict) else 0.0,
                 "total_mood_adjusts": int(rec.get("total_mood_adjusts", 0) or 0) if isinstance(rec, dict) else 0,
+                "last_agent_reason": (rec.get("last_agent_reason") if isinstance(rec, dict) else "") or "",
+                "last_agent_delta": int(rec.get("last_agent_delta", 0) or 0) if isinstance(rec, dict) else 0,
+                "last_agent_at": float(rec.get("last_agent_at", 0) or 0) if isinstance(rec, dict) else 0.0,
+                "total_agent_adjusts": int(rec.get("total_agent_adjusts", 0) or 0) if isinstance(rec, dict) else 0,
+                "agent_notes": copy.deepcopy(rec.get("agent_notes", []))
+                if isinstance(rec, dict) and isinstance(rec.get("agent_notes"), list)
+                else [],
             }
 
     def top(self, limit: int = 10) -> list[dict]:
@@ -242,6 +257,23 @@ class AffectionStore:
                 "level_before": before,
                 "level_after": after,
                 "level_up": after > before,
+                "points": int(rec.get("points", 0) or 0),
+            }
+
+    def note_chat(self, uid: str, name: str, now: float) -> dict:
+        """只记录聊天次数和最近聊天时间，不加分。"""
+        now = float(now)
+        today = _date(now)
+        with self._lock:
+            rec = self._ensure(uid, name, now)
+            rec["total_chats"] = int(rec.get("total_chats", 0) or 0) + 1
+            rec["last_chat_at"] = now
+            rec["last_chat_date"] = today
+            self._touch(rec, now)
+            self.save()
+            return {
+                "ok": True,
+                "total_chats": int(rec.get("total_chats", 0) or 0),
                 "points": int(rec.get("points", 0) or 0),
             }
 
@@ -418,6 +450,60 @@ class AffectionStore:
                 "ok": True,
                 "delta": delta,
                 "mood_label": str(label or ""),
+                "points": after_points,
+                "level_before": before_level,
+                "level_after": after_level,
+                "level_up": after_level > before_level,
+                "level_down": after_level < before_level,
+            }
+
+    def agent_adjust(
+        self,
+        uid: str,
+        name: str,
+        delta: int,
+        reason: str,
+        now: float,
+    ) -> dict:
+        """机器人自主调整好感度：可加可减、不设上限，并记下关系印象。"""
+        delta = int(delta)
+        now = float(now)
+        today = _date(now)
+        note = str(reason or "").strip()[:120]
+        with self._lock:
+            rec = self._ensure(uid, name, now)
+            before_points = int(rec.get("points", 0) or 0)
+            before_level = level_info(before_points)["level"]
+            after_points = before_points + delta
+            if delta != 0:
+                rec["points"] = after_points
+                if delta > 0:
+                    self._start_day(rec, today)
+                    rec["daily_gain"] = int(rec.get("daily_gain", 0) or 0) + delta
+                else:
+                    if rec.get("daily_loss_date") != today:
+                        rec["daily_loss_date"] = today
+                        rec["daily_loss"] = 0
+                    rec["daily_loss"] = int(rec.get("daily_loss", 0) or 0) + (-delta)
+                rec["last_agent_delta"] = delta
+                rec["total_agent_adjusts"] = int(rec.get("total_agent_adjusts", 0) or 0) + 1
+            rec["last_agent_reason"] = note
+            rec["last_agent_at"] = now
+            if note:
+                notes = rec.get("agent_notes")
+                if not isinstance(notes, list):
+                    notes = []
+                    rec["agent_notes"] = notes
+                notes.append({"delta": delta, "note": note, "at": now})
+                del notes[:-5]
+            rec["updated_at"] = now
+            after_level = level_info(after_points)["level"]
+            self.save()
+            return {
+                "ok": True,
+                "reason": "note" if delta == 0 else "ok",
+                "delta": delta,
+                "agent_reason": note,
                 "points": after_points,
                 "level_before": before_level,
                 "level_after": after_level,
