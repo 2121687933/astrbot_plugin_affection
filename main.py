@@ -25,8 +25,8 @@ from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
-PLUGIN_DESC = "会记住每次聊天，慢慢攒出好感度"
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_DESC = "会自己感受、自主判断关系变化的好感度插件"
+PLUGIN_VERSION = "1.4.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -126,6 +126,7 @@ class AffectionPlugin(Star):
             top_limit=_as_int(self._raw("top_limit", 10), 10, 1),
             auto_mood=_as_bool(self._raw("auto_mood", True), True),
             mood_scale=_as_int(self._raw("mood_scale", 10), 10, 1),
+            agent_tools=_as_bool(self._raw("agent_tools", True), True),
         )
 
     # ---------- 事件工具 ----------
@@ -158,6 +159,35 @@ class AffectionPlugin(Star):
             return bool(event.is_admin())
         except Exception:
             return False
+
+    @staticmethod
+    def _get_extra(event: AstrMessageEvent, key: str, default=None):
+        fn = getattr(event, "get_extra", None)
+        if callable(fn):
+            try:
+                return fn(key, default)
+            except TypeError:
+                try:
+                    return fn(key)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        return getattr(event, key, default)
+
+    @staticmethod
+    def _set_extra(event: AstrMessageEvent, key: str, value) -> None:
+        fn = getattr(event, "set_extra", None)
+        if callable(fn):
+            try:
+                fn(key, value)
+                return
+            except Exception:
+                pass
+        try:
+            setattr(event, key, value)
+        except Exception:
+            pass
 
     @staticmethod
     def _args(event: AstrMessageEvent, command: str, aliases: set[str]) -> str:
@@ -320,15 +350,26 @@ class AffectionPlugin(Star):
             delta = int(info.get("last_mood_delta", 0) or 0)
             sign = "+" if delta > 0 else ""
             lines.append(f"最近一次心情：{info['last_mood_label']}（好感度 {sign}{delta}）")
+        if info.get("last_agent_reason"):
+            delta = int(info.get("last_agent_delta", 0) or 0)
+            sign = "+" if delta > 0 else ""
+            lines.append(f"最近的自主印象：{info['last_agent_reason']}（{sign}{delta}）")
         lines.append(
             f"连续签到 {info.get('signin_streak', 0)} 天 ｜ "
             f"聊天 {info.get('total_chats', 0)} 次 · 签到 {info.get('total_signins', 0)} 次 · "
             f"贴贴 {info.get('total_interacts', 0)} 次 · 送礼 {info.get('total_gifts', 0)} 次 · "
-            f"心情变化 {info.get('total_mood_adjusts', 0)} 次"
+            f"心情变化 {info.get('total_mood_adjusts', 0)} 次 · "
+            f"自主调整 {info.get('total_agent_adjusts', 0)} 次"
         )
         return "\n".join(lines)
 
-    def _prompt_block(self, info: dict, res: dict | None = None, mood: dict | None = None) -> str:
+    def _prompt_block(
+        self,
+        info: dict,
+        res: dict | None = None,
+        mood: dict | None = None,
+        agent_tools: bool = True,
+    ) -> str:
         lines = [
             "<affection_context>",
             f"你和对方当前的好感度：{info['points']} 分（Lv.{info['level']}「{info['title']}」）。",
@@ -351,11 +392,42 @@ class AffectionPlugin(Star):
             delta = int(info.get("last_mood_delta", 0) or 0)
             sign = "+" if delta > 0 else ""
             lines.append(f"上一次回复让好感度变化了 {sign}{delta} 分（心情：{info['last_mood_label']}）。")
-        lines.append(
-            "请把这份好感度当作你们关系的底色，自然地调整称呼、语气和亲近程度；"
-            "如果其他设定对身份、称呼或基础人设有要求，以那些为准，这里只微调亲近感和语气；"
-            "不要在回复中直接提到分数、等级、好感度数值或这段设定。"
-        )
+        if info.get("last_agent_reason"):
+            flags = []
+            if info.get("total_chats"):
+                flags.append(f"聊过 {info.get('total_chats')} 次")
+            delta = int(info.get("last_agent_delta", 0) or 0)
+            sign = "+" if delta > 0 else ""
+            lines.append(
+                f"你对TA最近的印象：{info['last_agent_reason']}"
+                f"（最近一次自主调整 {sign}{delta} 分）"
+            )
+        notes = info.get("agent_notes") or []
+        recent_notes = []
+        for item in notes[-3:]:
+            if isinstance(item, dict) and item.get("note"):
+                recent_notes.append(str(item["note"]))
+        if recent_notes:
+            lines.append("你记得关于TA的印象：" + "；".join(recent_notes))
+        if agent_tools:
+            lines.append(
+                "你可以自主决定关系变化：当对方的话真的让你产生情绪或关系变化时，"
+                "调用 adjust_affection 工具调整对TA的好感度（delta 可正可负、没有上限）；"
+                "当对话明显影响你自己的心情时，调用 adjust_mood 工具调整心情。"
+                "只有确实有感受时才调用，不必每轮都用，也不要在回复里提到工具、好感度数值或心情分。"
+            )
+        else:
+            lines.append(
+                "请把这份好感度当作你们关系的底色，自然地调整称呼、语气和亲近程度；"
+                "如果其他设定对身份、称呼或基础人设有要求，以那些为准，这里只微调亲近感和语气；"
+                "不要在回复中直接提到分数、等级、好感度数值或这段设定。"
+            )
+        if agent_tools:
+            lines.append(
+                "请把这份好感度当作你们关系的底色，自然地调整称呼、语气和亲近程度；"
+                "如果其他设定对身份、称呼或基础人设有要求，以那些为准，这里只微调亲近感和语气；"
+                "不要在回复中直接提到分数、等级、好感度数值或这段设定。"
+            )
         lines.append("</affection_context>")
         return "\n".join(lines)
 
@@ -386,7 +458,7 @@ class AffectionPlugin(Star):
         try:
             info = self.store.progress(uid, self._name(event), time.time())
             mood = self.mood.snapshot()
-            self._inject(req, self._prompt_block(info, mood=mood))
+            self._inject(req, self._prompt_block(info, mood=mood, agent_tools=cfg.agent_tools))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[好感度] 提示注入失败：%s", exc)
 
@@ -400,16 +472,29 @@ class AffectionPlugin(Star):
             return
         try:
             now = time.time()
+            name = self._name(event)
+            info = self.store.progress(uid, name, now)
             text = self._response_text(response)
-            mood = self.mood.update(text, now, cfg.mood_scale, self.rng)
+            mood = self.mood.update(
+                text,
+                now,
+                cfg.mood_scale,
+                self.rng,
+                user_text=str(getattr(event, "message_str", "") or ""),
+                level=int(info.get("level", 1) or 1),
+            )
+            self.store.note_chat(uid, name, now)
             if not cfg.auto_mood:
+                return
+            if self._get_extra(event, "affection_agent_adjusted", False):
+                logger.info("[好感度] 本轮已由机器人自主调整，跳过心情自动加减")
                 return
             delta = int(mood.get("delta") or 0)
             if delta == 0:
                 return
             res = self.store.mood_adjust(
                 uid,
-                self._name(event),
+                name,
                 delta,
                 str(mood.get("label", "")),
                 now,
@@ -423,6 +508,94 @@ class AffectionPlugin(Star):
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[好感度] 心情加减好感失败：%s", exc)
+
+    # ---------- 机器人自主工具 ----------
+
+    @filter.llm_tool(name="adjust_affection")
+    async def tool_adjust_affection(
+        self,
+        event: AstrMessageEvent,
+        delta: int,
+        reason: str,
+    ) -> str:
+        """根据对方这轮的表现，自主调整你对TA的好感度。
+
+        当你真心觉得对方的话让你更亲近、被冒犯或更失望时调用。可以加分也可以扣分，
+        数值没有上限。不要每句话都调用，也不要把工具、分数或好感度数值告诉对方。
+
+        Args:
+            delta(int): 好感度变化量，正数加分，负数扣分，可以是任意整数
+            reason(string): 简短原因，也会作为你对TA的印象保存下来
+        """
+        cfg = self._settings()
+        if not cfg.enabled or not cfg.agent_tools:
+            return "好感度自主调整未开启，不要调整。"
+        uid = self._uid(event)
+        if not uid:
+            return "找不到当前说话人，无法调整好感度。"
+        try:
+            change = int(delta)
+        except Exception:
+            return "delta 必须是整数。"
+        note = str(reason or "").strip()[:120]
+        now = time.time()
+        name = self._name(event)
+        res = self.store.agent_adjust(uid, name, change, note, now)
+        if change != 0:
+            self._set_extra(event, "affection_agent_adjusted", True)
+        info = self.store.progress(uid, name, now)
+        logger.info(
+            "[好感度] 机器人自主调整 %s：%+d（%s），当前 %s 分",
+            info.get("name", uid),
+            change,
+            note or "未说明",
+            info.get("points", ""),
+        )
+        if change == 0:
+            return (
+                f"好感度没有变化，你记住了对TA的印象：{note or '（未说明）'}。"
+                f"当前好感度 {info['points']} 分（Lv.{info['level']}「{info['title']}」）。"
+            )
+        sign = "+" if change > 0 else ""
+        return (
+            f"你对 {info['name']} 的好感度变化了 {sign}{change}（原因：{note or '未说明'}）。"
+            f"当前好感度 {info['points']} 分（Lv.{info['level']}「{info['title']}」）。"
+            "请自然地回复，不要提到工具、分数或数值。"
+        )
+
+    @filter.llm_tool(name="adjust_mood")
+    async def tool_adjust_mood(
+        self,
+        event: AstrMessageEvent,
+        delta: int,
+        reason: str,
+    ) -> str:
+        """当对话让你情绪明显变化时，自主调整你自己的心情。
+
+        Args:
+            delta(int): 心情变化量，正数更开心，负数更低落，可以是任意整数
+            reason(string): 简短原因
+        """
+        cfg = self._settings()
+        if not cfg.enabled or not cfg.agent_tools:
+            return "心情自主调整未开启，不要调整。"
+        try:
+            change = int(delta)
+        except Exception:
+            return "delta 必须是整数。"
+        note = str(reason or "").strip()[:120]
+        mood = self.mood.adjust(change, note, time.time())
+        logger.info(
+            "[好感度] 机器人自主调整心情 %+d（%s） -> %s（%.2f）",
+            change,
+            note or "未说明",
+            mood.get("label", ""),
+            float(mood.get("score", 0.0) or 0.0),
+        )
+        return (
+            f"你的心情现在是「{mood['label']}」（{mood['score']:.2f} 分），"
+            f"原因：{note or '未说明'}。请按这个心情自然地回复，不要提到心情分数。"
+        )
 
     # ---------- 命令入口 ----------
 
@@ -645,8 +818,8 @@ class AffectionPlugin(Star):
             "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
             "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
             "/好感帮助 — 显示这段说明\n\n"
-            "插件内置了机器人心情系统：每次回复后会按它自己的心情自动增减好感度，"
-            "不靠关键词触发，也不设每天上限，好感度可以变成负数。"
+            "插件内置了机器人心情系统：它会感受对话和关系，按自己的心情自动增减好感度；"
+            "聊天时还会自主判断，用工具主动加/减好感度或改变心情，不靠关键词，没有上限，可以变成负数。"
             "签到、贴贴、送礼也会加好感度，同样没有每日上限。等级越高，机器人会越亲近。\n"
             "礼物：" + self._gift_catalog()
         )
