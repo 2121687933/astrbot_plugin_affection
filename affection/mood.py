@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-MOOD_VERSION = 1
+MOOD_VERSION = 2
 
 # (最低分, 标签, 模式, 语气提示)
 MOOD_LEVELS = (
@@ -118,7 +118,10 @@ class MoodEngine:
             "total_updates": 0,
             "last_delta": 0,
             "last_tone": 0.0,
+            "last_user_tone": 0.0,
+            "last_social": 0.0,
             "last_event": 0.0,
+            "last_reason": "",
         }
 
     def load(self) -> None:
@@ -138,7 +141,10 @@ class MoodEngine:
             self.state["total_updates"] = int(data.get("total_updates", 0) or 0)
             self.state["last_delta"] = int(data.get("last_delta", 0) or 0)
             self.state["last_tone"] = _num(data.get("last_tone"), 0.0)
+            self.state["last_user_tone"] = _num(data.get("last_user_tone"), 0.0)
+            self.state["last_social"] = _num(data.get("last_social"), 0.0)
             self.state["last_event"] = _num(data.get("last_event"), 0.0)
+            self.state["last_reason"] = str(data.get("last_reason", "") or "")[:120]
 
     def save(self) -> None:
         with self._lock:
@@ -161,6 +167,7 @@ class MoodEngine:
                 "delta": int(self.state.get("last_delta", 0) or 0),
                 "updated_at": _num(self.state.get("updated_at"), 0.0),
                 "total_updates": int(self.state.get("total_updates", 0) or 0),
+                "reason": str(self.state.get("last_reason", "") or ""),
             }
 
     def set_score(self, score: float, now: float | None = None) -> dict:
@@ -171,12 +178,35 @@ class MoodEngine:
             self.save()
             return self.snapshot()
 
+    def adjust(self, delta: float, reason: str = "", now: float | None = None) -> dict:
+        """机器人自己决定改变心情；不设上下限，并记下原因。"""
+        now = float(time.time() if now is None else now)
+        note = str(reason or "").strip()[:120]
+        with self._lock:
+            prev = _num(self.state.get("score"), 0.0)
+            new_score = prev + _num(delta, 0.0)
+            self.state.update(
+                {
+                    "score": round(new_score, 2),
+                    "updated_at": now,
+                    "total_updates": int(self.state.get("total_updates", 0) or 0) + 1,
+                    "last_delta": 0,
+                    "last_reason": note,
+                }
+            )
+            self.save()
+            snap = self.snapshot()
+            snap.update({"delta_source": "agent", "reason": note})
+            return snap
+
     def update(
         self,
         response_text: str = "",
         now: float | None = None,
         scale: int = 10,
         rng: random.Random | None = None,
+        user_text: str = "",
+        level: int = 1,
     ) -> dict:
         """回复后让心情自己波动一次，并算出这次的好感度变化。"""
         now = float(time.time() if now is None else now)
@@ -189,16 +219,27 @@ class MoodEngine:
                 prev *= 0.94 ** min(hours, 48.0)  # 时间会把情绪慢慢冲淡
 
             tone = tone_score(response_text)
-            roll = r.random()
-            if roll < 0.15:
-                event = r.uniform(-14.0, -4.0)
-            elif roll < 0.30:
-                event = r.uniform(4.0, 14.0)
-            else:
-                event = r.uniform(-3.0, 3.0)
+            user_tone = tone_score(user_text)
+            try:
+                lv = int(level)
+            except Exception:
+                lv = 1
+            social = 0.0
+            if lv > 1:
+                social += min(1.5, (lv - 1) * 0.25)
+            elif lv < 0:
+                social -= min(2.0, abs(lv) * 0.4)
 
-            # 心情惯性 + 自己回复的语气 + 自己冒出来的小波动；不设固定上下限
-            new_score = prev * 0.78 + tone * 0.65 + event
+            roll = r.random()
+            if roll < 0.10:
+                event = r.uniform(-8.0, -2.0)
+            elif roll < 0.20:
+                event = r.uniform(2.0, 8.0)
+            else:
+                event = r.uniform(-1.5, 1.5)
+
+            # 心情惯性 + 自己回复的语气 + 对方的语气 + 关系带来的感受 + 小波动；不设上下限
+            new_score = prev * 0.78 + tone * 0.55 + user_tone * 0.35 + social + event
             delta = mood_delta(new_score, scale)
             self.state.update(
                 {
@@ -207,10 +248,20 @@ class MoodEngine:
                     "total_updates": int(self.state.get("total_updates", 0) or 0) + 1,
                     "last_delta": delta,
                     "last_tone": tone,
+                    "last_user_tone": user_tone,
+                    "last_social": round(social, 2),
                     "last_event": round(event, 2),
+                    "last_reason": "",
                 }
             )
             self.save()
             snap = self.snapshot()
-            snap.update({"tone": tone, "event": round(event, 2)})
+            snap.update(
+                {
+                    "tone": tone,
+                    "user_tone": user_tone,
+                    "social": round(social, 2),
+                    "event": round(event, 2),
+                }
+            )
             return snap
