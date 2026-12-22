@@ -19,6 +19,21 @@
     "description": "内置心情分换算好感度的除数：数值越小，一次心情变化加减得越多（默认 10，不设上限）",
     "default": 10
   },
+  "history_import_enabled": {
+    "type": "bool",
+    "description": "首次安装好感度插件时，读取本地历史聊天记录来自动初始化好感度（只读数据库，不占用模型上下文）",
+    "default": true
+  },
+  "history_import_days": {
+    "type": "int",
+    "description": "首次安装时回看最近多少天的聊天记录（默认 7 天）",
+    "default": 7
+  },
+  "history_import_max_points": {
+    "type": "int",
+    "description": "首次历史导入后好感度最多初始化到多少（按绝对值上限，默认 100）",
+    "default": 100
+  },
   "signin_base": {
     "type": "int",
     "description": "每日签到的基础好感度",
