@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import random
+import sqlite3
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -19,6 +21,12 @@ from affection.cards import (  # noqa: E402
     progress_bar,
     relationship_tone,
     resolve_gift,
+)
+from affection.history import (  # noqa: E402
+    analyze_history,
+    compute_points,
+    extract_message_text,
+    import_history,
 )
 from affection.mood import (  # noqa: E402
     MoodEngine,
@@ -286,6 +294,56 @@ def main() -> int:
         old = AffectionStore(tmp / "old.json")
         ch = old.chat("80001", "新名字", NOW, 0, 1, 0)
         check("缺少字段的旧存档可以迁移", ch["gain"] == 1 and old.get("80001")["points"] == 8 and old.get("80001")["name"] == "新名字", str(ch))
+
+        # ---------- 情绪更敏感 ----------
+        check("强正面语气会超过旧上限", tone_score("今天好开心呀！太好了！") > 12, str(tone_score("今天好开心呀！太好了！")))
+        check("强负面语气会超过旧下限", tone_score("哼，滚蛋，讨厌你！") < -12, str(tone_score("哼，滚蛋，讨厌你！")))
+        strong = MoodEngine(tmp / "strong_mood.json")
+        s = strong.update("哼，讨厌你，不想理你！", NOW, 10, random.Random(1), user_text="滚蛋！", level=-3)
+        check("对话更容易把心情拉低", s["user_tone"] < 0 and s["score"] < -20, str(s))
+
+        # ---------- 首次历史导入 ----------
+        check(
+            "历史消息文本能去掉时间前缀",
+            extract_message_text(json.dumps([{"type": "text", "data": {"text": "[2026-12-20 周日 10:00:00] 小鱼(ID:1): 今天好开心呀"}}], ensure_ascii=False)) == "今天好开心呀",
+        )
+        check("历史导入忽略命令消息", extract_message_text(json.dumps([{"type": "text", "data": {"text": "[2026-12-20 周日 10:00:00] 小鱼(ID:1): /签到"}}], ensure_ascii=False)) == "")
+        check("历史语气换算成正面初始好感", compute_points(20, 4, 100) > 0, str(compute_points(20, 4, 100)))
+        check("历史语气换算成负面初始好感", compute_points(-20, 4, 100) < 0, str(compute_points(-20, 4, 100)))
+        check("历史初始好感有上限", compute_points(1000, 1, 100) == 100 and compute_points(-1000, 1, 100) == -100)
+        db = tmp / "data_v4.db"
+        con = sqlite3.connect(str(db))
+        con.execute("CREATE TABLE platform_message_history (created_at TEXT, sender_id TEXT, sender_name TEXT, content TEXT)")
+        recent = (datetime.fromtimestamp(NOW, timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        old_ts = (datetime.fromtimestamp(NOW, timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        con.executemany(
+            "INSERT INTO platform_message_history VALUES (?,?,?,?)",
+            [
+                (recent, "11111", "旧友", json.dumps([{"type": "text", "data": {"text": "[x] 旧友(ID:11111): 今天好开心，谢谢！"}}], ensure_ascii=False)),
+                (recent, "11111", "旧友", json.dumps([{"type": "text", "data": {"text": "[x] 旧友(ID:11111): /签到"}}], ensure_ascii=False)),
+                (recent, "22222", "路人", json.dumps([{"type": "text", "data": {"text": "[x] 路人(ID:22222): 滚蛋，烦死了"}}], ensure_ascii=False)),
+                (recent, "3646632824", "AstrBot", json.dumps([{"type": "text", "data": {"text": "[x] AstrBot(ID:3646632824): 开心呀"}}], ensure_ascii=False)),
+                (old_ts, "33333", "过期者", json.dumps([{"type": "text", "data": {"text": "[x] 过期者(ID:33333): 开心开心"}}], ensure_ascii=False)),
+            ],
+        )
+        con.commit()
+        con.close()
+        buckets = analyze_history(db, days=7, now=NOW, ignore_ids=set())
+        check("历史分析只统计时间窗内的用户", set(buckets) == {"11111", "22222"}, str(buckets))
+        check("历史分析累计语气并跳过命令", buckets["11111"]["count"] == 1 and buckets["11111"]["tone"] > 0, str(buckets))
+        imp_store = fresh(tmp, "history_seed.json")
+        marker_dir = tmp / "hist_marker"
+        imported = import_history(imp_store, marker_dir, days=7, max_points=100, db_path=db, now=NOW)
+        check("首次导入成功写入", imported.get("status") == "imported" and imported["users"] == 2, str(imported))
+        check("导入后的好感度随语气正负变化", imp_store.progress("11111")["points"] > 0 and imp_store.progress("22222")["points"] < 0, str(imp_store.top(10)))
+        again = import_history(imp_store, marker_dir, days=7, max_points=100, db_path=db, now=NOW + 10)
+        check("历史导入只执行一次", again.get("skipped") == "already_imported", str(again))
+        existing_store = fresh(tmp, "history_existing.json")
+        existing_store.adjust("44444", "老用户", 5, NOW)
+        skipped = import_history(existing_store, tmp / "hist_marker_existing", days=7, db_path=db, now=NOW)
+        check("已有存档不会被历史覆盖", skipped.get("skipped") == "existing_data" and existing_store.get("11111") is None, str(skipped))
+        missing = import_history(fresh(tmp, "history_missing.json"), tmp / "hist_marker_missing", days=7, db_path=tmp / "none.db", now=NOW)
+        check("找不到数据库时不写入导入标记", missing.get("skipped") == "db_not_found" and not (tmp / "hist_marker_missing" / "history_import.json").exists(), str(missing))
 
     print()
     print(f"结果：{PASS} 通过，{FAIL} 失败")
