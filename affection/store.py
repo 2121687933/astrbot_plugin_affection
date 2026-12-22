@@ -534,6 +534,19 @@ class AffectionStore:
                 "level_down": after_level < before_level,
             }
 
+    def seed_points(self, uid: str, name: str, points: int, now: float, chats: int = 0) -> dict:
+        """首次安装时用历史对话初始化某人的好感度。"""
+        now = float(now)
+        with self._lock:
+            rec = self._ensure(uid, name, now)
+            before = int(rec.get("points", 0) or 0)
+            rec["points"] = int(points)
+            if chats:
+                rec["total_chats"] = max(int(rec.get("total_chats", 0) or 0), int(chats))
+            rec["updated_at"] = now
+            self.save()
+            return {"ok": True, "uid": str(uid), "before": before, "points": int(points)}
+
     # ---------- 管理 ----------
 
     def reset(self, uid: str) -> bool:
