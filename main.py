@@ -21,13 +21,14 @@ from .affection.cards import (
     relationship_tone,
     resolve_gift,
 )
+from .affection.history import import_history
 from .affection.mood import MoodEngine
 from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
-PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀的好感度插件"
-PLUGIN_VERSION = "1.5.0"
+PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，还会从旧聊天里回忆你的好感度插件"
+PLUGIN_VERSION = "1.6.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -65,27 +66,24 @@ DEDUCT_RE = _cmd_pattern("减好感", DEDUCT_ALIASES)
 
 
 def _data_root(name: str) -> Path:
-    candidates = []
-    try:
-        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-
-        candidates.append(Path(get_astrbot_data_path()) / "plugin_data" / name)
-    except Exception:
-        pass
+    errors = []
     try:
         from astrbot.api.star import StarTools
 
-        candidates.append(Path(StarTools.get_data_dir(name)))
-    except Exception:
-        pass
-    candidates.append(Path(__file__).resolve().parent / "data")
-    for path in candidates:
-        try:
-            path.mkdir(parents=True, exist_ok=True)
-            return path
-        except Exception:
-            continue
-    return Path.cwd() / "data"
+        path = Path(StarTools.get_data_dir(name))
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    except Exception as exc:
+        errors.append(str(exc))
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+
+        path = Path(get_astrbot_data_path()) / "plugin_data" / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    except Exception as exc:
+        errors.append(str(exc))
+    raise RuntimeError("无法获取 AstrBot 插件数据目录：" + "；".join(errors))
 
 
 def _as_bool(value, default: bool = True) -> bool:
@@ -123,6 +121,33 @@ class AffectionPlugin(Star):
         self.store = AffectionStore(self.data_dir / "affection.json")
         self.mood = MoodEngine(self.data_dir / "mood.json")
         self.rng = random.Random()
+        self.history_import = self._import_history_once()
+
+    def _import_history_once(self) -> dict:
+        """首次安装时从本地历史聊天里初始化好感度；只读数据库，不碰上下文。"""
+        try:
+            cfg = self._settings()
+            if not getattr(cfg, "history_import_enabled", True):
+                return {"ok": True, "skipped": "disabled", "users": 0, "messages": 0}
+            result = import_history(
+                self.store,
+                self.data_dir,
+                days=getattr(cfg, "history_import_days", 7),
+                max_points=getattr(cfg, "history_import_max_points", 100),
+            )
+            if result.get("status") == "imported":
+                logger.info(
+                    "[好感度] 首次安装：从近 %s 天聊天记录初始化了 %s 位用户（%s 条消息）",
+                    getattr(cfg, "history_import_days", 7),
+                    result.get("users", 0),
+                    result.get("messages", 0),
+                )
+            elif result.get("skipped") not in {None, "already_imported", "existing_data"}:
+                logger.info("[好感度] 历史导入跳过：%s", result.get("skipped"))
+            return result
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[好感度] 首次历史导入失败（不影响正常使用）：%s", exc)
+            return {"ok": False, "skipped": "error", "error": str(exc), "users": 0, "messages": 0}
 
     # ---------- 配置 ----------
 
@@ -146,6 +171,11 @@ class AffectionPlugin(Star):
             auto_mood=_as_bool(self._raw("auto_mood", True), True),
             mood_scale=_as_int(self._raw("mood_scale", 10), 10, 1),
             agent_tools=_as_bool(self._raw("agent_tools", True), True),
+            history_import_enabled=_as_bool(self._raw("history_import_enabled", True), True),
+            history_import_days=min(365, _as_int(self._raw("history_import_days", 7), 7, 1)),
+            history_import_max_points=min(
+                1000, _as_int(self._raw("history_import_max_points", 100), 100, 1)
+            ),
         )
 
     # ---------- 事件工具 ----------
