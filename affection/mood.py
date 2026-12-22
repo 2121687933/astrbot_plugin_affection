@@ -26,37 +26,74 @@ POSITIVE_WORDS = {
     "开心": 3.0,
     "高兴": 2.0,
     "喜欢": 2.0,
+    "喜欢你": 1.5,
     "嘻嘻": 2.0,
     "嘿嘿": 2.0,
+    "哈哈": 1.2,
     "好耶": 3.0,
     "爱你": 3.0,
     "抱抱": 2.0,
+    "抱抱你": 1.0,
+    "亲亲": 2.5,
+    "贴贴": 2.5,
+    "想你": 2.5,
+    "么么": 2.0,
     "可爱": 2.0,
     "温暖": 2.0,
+    "温柔": 1.2,
     "太好了": 3.0,
+    "好棒": 2.5,
+    "真棒": 2.5,
+    "厉害": 1.2,
+    "不错": 1.0,
+    "辛苦了": 1.5,
+    "乖乖": 1.0,
+    "摸摸": 0.8,
+    "笑死": 1.5,
+    "幸福": 2.0,
     "谢谢": 1.0,
     "晚安": 1.0,
+    "早安": 0.8,
     "呀": 0.4,
     "啦": 0.4,
 }
 NEGATIVE_WORDS = {
     "讨厌": 3.0,
+    "讨厌你": 2.0,
     "生气": 2.0,
+    "气死": 3.0,
     "不理你": 3.0,
+    "不想理": 3.0,
+    "别理我": 3.0,
+    "离我远点": 3.0,
     "别烦": 3.0,
+    "烦死": 2.5,
     "烦": 2.0,
+    "滚蛋": 3.5,
     "滚": 3.0,
     "走开": 3.0,
     "闭嘴": 3.0,
     "恶心": 3.0,
     "失望": 2.0,
+    "伤心": 2.0,
     "难过": 2.0,
     "冷淡": 2.0,
     "无聊": 2.0,
+    "敷衍": 2.0,
+    "过分": 1.5,
+    "无语": 1.5,
+    "没兴趣": 2.0,
+    "才不要": 2.0,
+    "不想": 1.5,
+    "别来": 1.5,
+    "笨蛋": 1.5,
+    "蠢": 2.0,
+    "垃圾": 2.5,
+    "废物": 2.5,
+    "混蛋": 2.5,
+    "吵": 0.8,
     "哼": 1.5,
     "随便": 1.0,
-    "不想": 1.5,
-    "才不要": 2.0,
 }
 
 
@@ -77,7 +114,7 @@ def mood_label(score: float) -> tuple[str, str, str]:
 
 
 def tone_score(text: str) -> float:
-    """看机器人自己的回复语气，返回 -12~12 左右的语气分。"""
+    """看一段话的语气，返回 -24~24 左右的语气分；带情绪标点会稍微放大。"""
     low = str(text or "").casefold()
     if not low:
         return 0.0
@@ -88,7 +125,11 @@ def tone_score(text: str) -> float:
     for word, weight in NEGATIVE_WORDS.items():
         if word in low:
             total -= weight
-    return round(max(-12.0, min(12.0, total * 1.5)), 2)
+    if total == 0.0:
+        return 0.0
+    marks = low.count("!") + low.count("！") + low.count("~") + low.count("～")
+    boost = 1.0 + min(0.5, marks * 0.12)
+    return round(max(-24.0, min(24.0, total * 2.2 * boost)), 2)
 
 
 def mood_delta(score: float, scale: int = 10) -> int:
@@ -216,7 +257,7 @@ class MoodEngine:
             prev_at = _num(self.state.get("updated_at"), 0.0)
             hours = max(0.0, now - prev_at) / 3600.0 if prev_at else 0.0
             if hours > 0:
-                prev *= 0.94 ** min(hours, 48.0)  # 时间会把情绪慢慢冲淡
+                prev *= 0.92 ** min(hours, 48.0)  # 时间会把情绪慢慢冲淡
 
             tone = tone_score(response_text)
             user_tone = tone_score(user_text)
@@ -226,20 +267,20 @@ class MoodEngine:
                 lv = 1
             social = 0.0
             if lv > 1:
-                social += min(1.5, (lv - 1) * 0.25)
+                social += min(2.5, (lv - 1) * 0.35)
             elif lv < 0:
-                social -= min(2.0, abs(lv) * 0.4)
+                social -= min(3.0, abs(lv) * 0.5)
 
             roll = r.random()
-            if roll < 0.10:
-                event = r.uniform(-8.0, -2.0)
-            elif roll < 0.20:
-                event = r.uniform(2.0, 8.0)
+            if roll < 0.18:
+                event = r.uniform(-10.0, -3.0)
+            elif roll < 0.36:
+                event = r.uniform(3.0, 10.0)
             else:
-                event = r.uniform(-1.5, 1.5)
+                event = r.uniform(-2.0, 2.0)
 
             # 心情惯性 + 自己回复的语气 + 对方的语气 + 关系带来的感受 + 小波动；不设上下限
-            new_score = prev * 0.78 + tone * 0.55 + user_tone * 0.35 + social + event
+            new_score = prev * 0.62 + tone * 0.80 + user_tone * 0.70 + social + event
             delta = mood_delta(new_score, scale)
             self.state.update(
                 {
