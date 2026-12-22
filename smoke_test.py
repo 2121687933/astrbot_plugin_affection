@@ -6,9 +6,12 @@ import asyncio
 import importlib
 import json
 import random
+import sqlite3
 import sys
 import tempfile
+import time as _time
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -280,7 +283,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.5.0", str(args[3]))
+            check("版本号正确", args[3] == "1.6.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -637,6 +640,46 @@ async def main_async() -> int:
         await plugin.terminate()
         check("存档文件已写入", Path(plugin.store.path).is_file())
         check("心情文件已写入", Path(plugin.mood.path).is_file())
+
+        # ---------- 首次安装：从本地历史聊天初始化好感度 ----------
+        db_path = Path(td) / "data_v4.db"
+        con = sqlite3.connect(str(db_path))
+        con.execute(
+            "CREATE TABLE platform_message_history ("
+            "created_at TEXT, sender_id TEXT, sender_name TEXT, content TEXT)"
+        )
+        recent = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        rows = [
+            (recent, "18888", "小鱼历史", json.dumps([{"type": "text", "data": {"text": "[2026-12-21 周二 18:10:03] 小鱼历史(ID:18888): 今天好开心呀，谢谢你！"}}], ensure_ascii=False)),
+            (recent, "18888", "小鱼历史", json.dumps([{"type": "text", "data": {"text": "[2026-12-21 周二 18:11:03] 小鱼历史(ID:18888): 和你聊天真开心好耶"}}], ensure_ascii=False)),
+            (recent, "18888", "小鱼历史", json.dumps([{"type": "text", "data": {"text": "[2026-12-21 周二 18:12:03] 小鱼历史(ID:18888): /签到"}}], ensure_ascii=False)),
+            (recent, "3646632824", "AstrBot", json.dumps([{"type": "text", "data": {"text": "[2026-12-21 周二 18:12:30] AstrBot(ID:3646632824): 你好呀"}}], ensure_ascii=False)),
+            (old, "17777", "很久以前", json.dumps([{"type": "text", "data": {"text": "[2026-11-20 周四 18:12:03] 很久以前(ID:17777): 今天好开心好耶"}}], ensure_ascii=False)),
+        ]
+        con.executemany("INSERT INTO platform_message_history VALUES (?,?,?,?)", rows)
+        con.commit()
+        con.close()
+
+        for fname in ("affection.json", "mood.json", "history_import.json"):
+            try:
+                (Path(plugin.data_dir) / fname).unlink()
+            except FileNotFoundError:
+                pass
+        plugin4 = module.AffectionPlugin(Context(), dict(cfg))
+        hist = getattr(plugin4, "history_import", {})
+        check("首次安装执行历史导入", hist.get("status") == "imported" and hist.get("users", 0) == 1, str(hist))
+        seeded = plugin4.store.progress("18888", now=_time.time())
+        check("历史导入写入正面好感度", seeded["points"] > 0, str(seeded))
+        check("历史导入跳过机器人、命令和过期消息", plugin4.store.get("3646632824") is None and plugin4.store.get("17777") is None, str(plugin4.store.top(10)))
+        ev_hist = AstrMessageEvent(message_str="你好", sender="18888", sender_name="小鱼历史")
+        req_hist = types.SimpleNamespace(extra_user_content_parts=[])
+        await plugin4.on_llm_request(ev_hist, req_hist)
+        block_hist = req_hist.extra_user_content_parts[0].text if req_hist.extra_user_content_parts else ""
+        check("历史导入后上下文只有当前数据", len(req_hist.extra_user_content_parts) == 1 and "今天好开心呀" not in block_hist, block_hist)
+        plugin5 = module.AffectionPlugin(Context(), dict(cfg))
+        hist5 = getattr(plugin5, "history_import", {})
+        check("历史导入只执行一次", hist5.get("skipped") == "already_imported" and plugin5.store.progress("18888")["points"] == seeded["points"], str(hist5))
 
         print()
         print(f"结果：{PASS} 通过，{FAIL} 失败")
