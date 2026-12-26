@@ -495,7 +495,7 @@ class AffectionStore:
                     notes = []
                     rec["agent_notes"] = notes
                 notes.append({"delta": delta, "note": note, "at": now})
-                del notes[:-5]
+                del notes[:-10]
             rec["updated_at"] = now
             after_level = level_info(after_points)["level"]
             self.save()
