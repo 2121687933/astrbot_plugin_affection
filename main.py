@@ -22,13 +22,14 @@ from .affection.cards import (
     resolve_gift,
 )
 from .affection.history import import_history
+from .affection.impression import load_impression
 from .affection.mood import MoodEngine
 from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
-PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，还会从旧聊天里回忆你的好感度插件"
-PLUGIN_VERSION = "1.6.0"
+PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，还能读取印象插件的印象并与它联动的插件"
+PLUGIN_VERSION = "1.7.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -171,6 +172,7 @@ class AffectionPlugin(Star):
             auto_mood=_as_bool(self._raw("auto_mood", True), True),
             mood_scale=_as_int(self._raw("mood_scale", 10), 10, 1),
             agent_tools=_as_bool(self._raw("agent_tools", True), True),
+            link_impression=_as_bool(self._raw("link_impression", True), True),
             history_import_enabled=_as_bool(self._raw("history_import_enabled", True), True),
             history_import_days=min(365, _as_int(self._raw("history_import_days", 7), 7, 1)),
             history_import_max_points=min(
@@ -382,7 +384,11 @@ class AffectionPlugin(Star):
         return str(raw).strip()
 
     @staticmethod
-    def _view_text(info: dict, mood: dict | None = None) -> str:
+    def _view_text(
+        info: dict,
+        mood: dict | None = None,
+        impression: dict | None = None,
+    ) -> str:
         lines = [
             f"【好感度】{info['name']}",
             f"Lv.{info['level']}「{info['title']}」· {info['points']} 分",
@@ -390,6 +396,12 @@ class AffectionPlugin(Star):
         ]
         if mood and mood.get("label"):
             lines.append(f"机器人当前心情：{mood['label']}")
+        if impression and (impression.get("summary") or impression.get("tags")):
+            tag_text = " ".join(f"#{t}" for t in (impression.get("tags") or []))
+            line = "印象：" + str(impression.get("summary") or "")
+            if tag_text:
+                line += f"（{tag_text}）"
+            lines.append(line)
         if info["next"] is None:
             lines.append("已经是最高等级啦，你们的关系稳稳的。")
         else:
@@ -744,7 +756,8 @@ class AffectionPlugin(Star):
             yield event.plain_result(err)
             return
         info = self.store.progress(uid, name)
-        yield event.plain_result(self._view_text(info, self.mood.snapshot()))
+        impression = load_impression(self.data_dir, uid) if cfg.link_impression else None
+        yield event.plain_result(self._view_text(info, self.mood.snapshot(), impression))
 
     async def _impl_signin(self, event: AstrMessageEvent):
         cfg = self._settings()
