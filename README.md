@@ -6,6 +6,8 @@
 
 它还会自己判断关系变化：当对话让它觉得更亲近、被冒犯或有所触动时，会主动调用工具增减对你的好感度或调整自己的心情，并把原因作为印象记下来，下次聊天时还会带着这份印象。
 
+装了 [印象](../astrbot_plugin_impression) 插件时会自动联动：查看好感度时多显示一行对方在印象插件里的概述和标签，好感度记下的理由也会被印象插件实时读取。关掉联动也完全能单独使用。
+
 ## 关系与语气
 
 - 关系越好，机器人越亲近、越会撒娇黏人；越到后面越愿意依赖和偏爱对方。
@@ -103,6 +105,7 @@
 | `history_import_enabled` | true | 首次安装时读取本地历史聊天初始化好感度（不占上下文） |
 | `history_import_days` | 7 | 首次导入回看最近多少天 |
 | `history_import_max_points` | 100 | 首次导入后好感度的绝对值上限 |
+| `link_impression` | true | 联动印象插件（查看好感度时显示对方的印象概述和标签，只读） |
 | `signin_base` | 2 | 签到基础分 |
 | `signin_streak_bonus_max` | 4 | 连续签到额外加成的封顶值 |
 | `interact_cooldown_sec` | 1800 | 贴贴冷却（秒） |
@@ -125,6 +128,7 @@ astrbot_plugin_affection/
 ├── affection/
 │   ├── cards.py           等级表、礼物、台词
 │   ├── history.py         首次安装读取历史聊天初始化好感度（只读 DB）
+│   ├── impression.py      只读印象插件里的印象概述和标签
 │   ├── mood.py            内置心情：语气识别、心情波动、持久化
 │   └── store.py           好感度存档，线程安全 JSON
 ├── _conf_schema.json      配置项
