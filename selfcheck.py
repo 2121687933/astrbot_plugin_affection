@@ -28,6 +28,7 @@ from affection.history import (  # noqa: E402
     extract_message_text,
     import_history,
 )
+from affection.impression import load_impression  # noqa: E402
 from affection.mood import (  # noqa: E402
     MoodEngine,
     mood_delta,
@@ -344,6 +345,25 @@ def main() -> int:
         check("已有存档不会被历史覆盖", skipped.get("skipped") == "existing_data" and existing_store.get("11111") is None, str(skipped))
         missing = import_history(fresh(tmp, "history_missing.json"), tmp / "hist_marker_missing", days=7, db_path=tmp / "none.db", now=NOW)
         check("找不到数据库时不写入导入标记", missing.get("skipped") == "db_not_found" and not (tmp / "hist_marker_missing" / "history_import.json").exists(), str(missing))
+
+        # ---------- 印象插件只读联动 ----------
+        imp_root = tmp / "imp_link"
+        aff_dir = imp_root / "astrbot_plugin_affection"
+        imp_dir = imp_root / "astrbot_plugin_impression"
+        aff_dir.mkdir(parents=True)
+        imp_dir.mkdir(parents=True)
+        (imp_dir / "impressions.json").write_text(
+            json.dumps(
+                {"version": 1, "users": {"10001": {"summary": "喜欢猫", "tags": ["猫", "温柔", "猫"], "updated_at": 12}}},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        got = load_impression(aff_dir, "10001")
+        check("读取印象概述和标签", bool(got) and got.get("summary") == "喜欢猫" and got.get("tags") == ["猫", "温柔"], str(got))
+        check("没有印象的用户返回空", load_impression(aff_dir, "99999") is None)
+        (imp_dir / "impressions.json").write_text("{bad", encoding="utf-8")
+        check("印象文件损坏时安全返回空", load_impression(aff_dir, "10001") is None)
 
     print()
     print(f"结果：{PASS} 通过，{FAIL} 失败")
