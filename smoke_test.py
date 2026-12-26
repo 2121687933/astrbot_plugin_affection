@@ -283,7 +283,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.6.0", str(args[3]))
+            check("版本号正确", args[3] == "1.7.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -546,6 +546,36 @@ async def main_async() -> int:
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度", sender="10001", sender_name="小鱼")))
         check("查看自己显示分数和头衔", "小鱼" in text and "Lv.1" in text and "0 分" in text and "进度" not in text, text)
         check("查看自己显示进度条和今日", "▱" in text and "今日已获得" in text and "连续签到" in text, text)
+
+        impression_dir = Path(plugin.data_dir).parent / "astrbot_plugin_impression"
+        impression_dir.mkdir(parents=True, exist_ok=True)
+        (impression_dir / "impressions.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "users": {
+                        "10001": {
+                            "name": "小鱼",
+                            "summary": "喜欢猫，说话温柔",
+                            "tags": ["猫", "温柔"],
+                            "updated_at": 100,
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        text = await collect_text(
+            plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10001", sender_name="小鱼"))
+        )
+        check("好感度面板联动展示印象", "印象：喜欢猫，说话温柔（#猫 #温柔）" in text, text)
+        plugin.config["link_impression"] = False
+        text = await collect_text(
+            plugin.cmd_view(AstrMessageEvent(message_str="好感度", sender="10001", sender_name="小鱼"))
+        )
+        check("关闭印象联动后不展示", "印象：喜欢猫" not in text, text)
+        plugin.config["link_impression"] = True
 
         text = await collect_text(plugin.cmd_view(AstrMessageEvent(message_str="/好感度 小美", sender="10002", sender_name="阿明")))
         check("按昵称查找已存档用户", "小美" in text and f"{pos_points} 分" in text, text)
