@@ -64,6 +64,11 @@
     "description": "把当前好感度、相处氛围和心情悄悄告诉机器人，让它调整称呼和语气",
     "default": true
   },
+  "link_impression": {
+    "type": "bool",
+    "description": "与印象插件只读联动：有印象记录时，在「好感度」面板里展示对 TA 的印象概述和标签",
+    "default": true
+  },
   "top_limit": {
     "type": "int",
     "description": "「/好感榜」最多显示多少人",
