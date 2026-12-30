@@ -283,7 +283,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.7.0", str(args[3]))
+            check("版本号正确", args[3] == "1.8.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -291,6 +291,13 @@ async def main_async() -> int:
             "好感度", "好感", "affection", "aff",
             "签到", "sign", "checkin", "qiandao",
             "贴贴", "贴", "tietie", "hug",
+            "抱抱", "抱一下", "要抱抱",
+            "摸摸头", "摸头", "rua",
+            "亲亲", "亲一口", "mua",
+            "牵手", "手牵手",
+            "蹭蹭", "蹭一蹭",
+            "捏脸", "捏捏脸",
+            "击掌", "拍手",
             "送礼", "礼物", "gift", "songli",
             "好感榜", "affectiontop", "好感排行",
             "好感帮助", "affectionhelp", "好感说明",
@@ -324,6 +331,11 @@ async def main_async() -> int:
             check("贴贴不带斜杠也能匹配", bool(_re.match(interact_pattern, "贴贴")))
             check("贴贴带斜杠也匹配", bool(_re.match(interact_pattern, "/贴贴")))
             check("普通句子不会误触贴贴", not bool(_re.match(interact_pattern, "今天想贴贴")))
+            check(
+                "新互动词都能匹配",
+                all(bool(_re.match(interact_pattern, word)) for word in ("抱抱", "/摸摸头", "亲一口", "牵手", "蹭蹭", "捏脸", "击掌", "mua", "rua")),
+            )
+            check("普通句子不会误触抱抱", not bool(_re.match(interact_pattern, "今天想抱抱")))
             check("签到不带斜杠也能匹配", bool(_re.match(sign_pattern, "签到")))
             check("子串不会误触命令", not bool(_re.match(sign_pattern, "签到是什么")))
             check("好感度不带斜杠也能匹配", bool(_re.match(view_pattern, "好感度")) and bool(_re.match(view_pattern, "好感度 20002")))
@@ -612,6 +624,10 @@ async def main_async() -> int:
         check("贴贴成功加分", after == before + 1 and "好感度 +1" in text, text)
         text = await collect_text(plugin.cmd_interact(AstrMessageEvent(message_str="/贴贴", sender="10001", sender_name="小鱼")))
         check("贴贴冷却提示", "再来贴贴" in text and "别急" in text, text)
+        text = await collect_text(plugin.cmd_interact(AstrMessageEvent(message_str="/抱抱", sender="10003", sender_name="阿抱")))
+        check("抱抱成功并按互动词回应", "好感度 +1" in text and "贴贴" not in text and "再来" not in text, text)
+        text = await collect_text(plugin.cmd_interact(AstrMessageEvent(message_str="摸摸头", sender="10003", sender_name="阿抱")))
+        check("互动共用冷却且提示对应互动词", "再来摸摸头" in text and "别急" in text, text)
 
         # ---------- 送礼 ----------
         text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/送礼 奶茶", sender="10001", sender_name="小鱼")))
@@ -630,7 +646,7 @@ async def main_async() -> int:
         check("排行榜包含两个人", "小鱼" in text and "阿明" in text and "好感榜" in text, text)
         check("排行榜按分数排序", text.find("小鱼") < text.find("阿明"), text)
         text = await collect_text(plugin.cmd_help(AstrMessageEvent(message_str="/好感帮助", sender="10001")))
-        check("帮助包含命令和礼物", "/签到" in text and "/送礼" in text and "🎁" not in text and "一束花" in text, text)
+        check("帮助包含命令和礼物", "/签到" in text and "/送礼" in text and "/抱抱" in text and "/摸摸头" in text and "🎁" not in text and "一束花" in text, text)
 
         # ---------- 重置 ----------
         text = await collect_text(plugin.cmd_reset(AstrMessageEvent(message_str="/好感重置", sender="10001", admin=False, components=[At("20002", "阿明")])))
