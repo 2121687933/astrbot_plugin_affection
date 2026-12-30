@@ -46,17 +46,17 @@
   },
   "interact_cooldown_sec": {
     "type": "int",
-    "description": "「贴贴」的冷却时间（秒）",
+    "description": "「贴贴、抱抱等互动词」共用的冷却时间（秒）",
     "default": 1800
   },
   "interact_gain_min": {
     "type": "int",
-    "description": "贴贴增加的最少好感度",
+    "description": "互动词增加的最少好感度",
     "default": 1
   },
   "interact_gain_max": {
     "type": "int",
-    "description": "贴贴增加的最多好感度",
+    "description": "互动词增加的最多好感度",
     "default": 2
   },
   "inject_prompt": {
