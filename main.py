@@ -1,4 +1,4 @@
-"""好感度：日常聊天、签到、贴贴、送礼，慢慢攒出来的关系。"""
+"""好感度：日常聊天、签到、互动、送礼，慢慢攒出来的关系。"""
 
 from __future__ import annotations
 
@@ -15,11 +15,13 @@ from astrbot.api.star import Context, Star, register
 from .affection.cards import (
     GIFTS,
     GIFT_ORDER,
+    INTERACTIONS,
     gift_line,
     interact_line,
     progress_bar,
     relationship_tone,
     resolve_gift,
+    resolve_interaction,
 )
 from .affection.history import import_history
 from .affection.impression import load_impression
@@ -28,12 +30,16 @@ from .affection.store import AffectionStore
 
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
-PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，还能读取印象插件的印象并与它联动的插件"
-PLUGIN_VERSION = "1.7.0"
+PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，能和贴贴抱抱等互动词互动，还能读取印象插件并与它联动的插件"
+PLUGIN_VERSION = "1.8.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
-INTERACT_ALIASES = {"贴", "tietie", "hug"}
+INTERACT_ALIASES = {
+    word
+    for item in INTERACTIONS.values()
+    for word in ({item["name"]} | set(item["aliases"]))
+} - {"贴贴"}
 GIFT_ALIASES = {"礼物", "gift", "songli"}
 TOP_ALIASES = {"affectiontop", "好感排行"}
 HELP_ALIASES = {"affectionhelp", "好感说明"}
@@ -418,7 +424,7 @@ class AffectionPlugin(Star):
         lines.append(
             f"连续签到 {info.get('signin_streak', 0)} 天 ｜ "
             f"聊天 {info.get('total_chats', 0)} 次 · 签到 {info.get('total_signins', 0)} 次 · "
-            f"贴贴 {info.get('total_interacts', 0)} 次 · 送礼 {info.get('total_gifts', 0)} 次 · "
+            f"互动 {info.get('total_interacts', 0)} 次 · 送礼 {info.get('total_gifts', 0)} 次 · "
             f"心情变化 {info.get('total_mood_adjusts', 0)} 次 · "
             f"自主调整 {info.get('total_agent_adjusts', 0)} 次"
         )
@@ -804,6 +810,8 @@ class AffectionPlugin(Star):
             yield event.plain_result("找不到发送者信息")
             return
         name = self._name(event)
+        kind = resolve_interaction(str(getattr(event, "message_str", "") or "")) or "tietie"
+        word = INTERACTIONS.get(kind, INTERACTIONS["tietie"])["name"]
         now = time.time()
         res = self.store.interact(
             uid,
@@ -816,12 +824,12 @@ class AffectionPlugin(Star):
         )
         if not res.get("ok"):
             if res.get("reason") == "cooldown":
-                yield event.plain_result(f"别急嘛，{self._wait_text(res.get('wait', 1))}后再来贴贴")
+                yield event.plain_result(f"别急嘛，{self._wait_text(res.get('wait', 1))}后再来{word}")
             else:
-                yield event.plain_result("现在贴不了，稍后再试")
+                yield event.plain_result("现在还不行，稍后再试")
             return
         info = self.store.progress(uid, name, now)
-        text = interact_line(res["level_after"], self.rng)
+        text = interact_line(res["level_after"], self.rng, kind)
         text += f"\n好感度 +{res['gain']}（共 {info['points']} 分）"
         if res.get("level_up"):
             text += f"\n升级啦！Lv.{info['level']}「{info['title']}」"
@@ -883,17 +891,17 @@ class AffectionPlugin(Star):
             "【好感度帮助】\n"
             "/好感度 [@人/QQ号/昵称] — 查看好感度，不带参数看自己\n"
             "/签到 — 每天签到，连续签到有加成\n"
-            "/贴贴 — 和机器人贴贴，有冷却时间\n"
+            "/贴贴、/抱抱、/摸摸头、/亲亲、/牵手、/蹭蹭、/捏脸、/击掌 — 和机器人互动，回应会随好感度和互动词变化（共用冷却时间）\n"
             "/送礼 <礼物> — 送礼物加好感，每种礼物每天一次\n"
             "/好感榜 — 看看大家的好感排名\n"
             "/好感重置 @人|全部 确认 — 管理员重置好感度\n"
             "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
             "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
             "/好感帮助 — 显示这段说明\n"
-            "所有指令都可以不带 / 直接发，例如「贴贴」「签到」「送礼 奶茶」「好感度」。\n\n"
+            "所有指令都可以不带 / 直接发，例如「贴贴」「抱抱」「摸摸头」「签到」「送礼 奶茶」「好感度」。\n\n"
             "插件内置了机器人心情系统：它会感受对话和关系，按自己的心情自动增减好感度；"
             "聊天时还会自主判断，用工具主动加/减好感度或改变心情，不靠关键词，没有上限，可以变成负数。"
-            "签到、贴贴、送礼也会加好感度，同样没有每日上限。\n"
+            "签到、互动、送礼也会加好感度，同样没有每日上限。\n"
             "关系越好，机器人越亲近、越会撒娇；关系越差，说话越带刺、越恶毒，像语言尖刀。\n"
             "礼物：" + self._gift_catalog()
         )
