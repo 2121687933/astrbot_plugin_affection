@@ -15,12 +15,15 @@ sys.path.insert(0, str(HERE))
 
 from affection.cards import (  # noqa: E402
     GIFTS,
+    INTERACTIONS,
+    INTERACT_ORDER,
     gift_line,
     interact_line,
     level_info,
     progress_bar,
     relationship_tone,
     resolve_gift,
+    resolve_interaction,
 )
 from affection.history import (  # noqa: E402
     analyze_history,
@@ -115,6 +118,26 @@ def main() -> int:
     check("贴贴台词非空", bool(interact_line(1)) and bool(interact_line(9)))
     neg_line = interact_line(-1)
     check("负分贴贴台词偏冷淡", "不想理你" in neg_line or "离我远一点" in neg_line or "没这么好哄" in neg_line)
+    check("互动词种类齐全", len(INTERACT_ORDER) == 8 and len(INTERACTIONS) == 8)
+    check(
+        "互动词解析",
+        resolve_interaction("/贴贴") == "tietie"
+        and resolve_interaction("抱抱") == "baobao"
+        and resolve_interaction("/摸摸头") == "momo"
+        and resolve_interaction("亲一口") == "qinqin"
+        and resolve_interaction("牵手") == "qianshou"
+        and resolve_interaction("蹭一蹭") == "cengceng"
+        and resolve_interaction("捏捏脸") == "nie"
+        and resolve_interaction("击掌") == "jizhang"
+        and resolve_interaction("/MUA") == "qinqin",
+        str({w: resolve_interaction(w) for w in ("抱抱", "摸摸头", "亲一口", "牵手", "蹭一蹭", "捏捏脸", "击掌", "MUA")}),
+    )
+    check("未知互动词返回 None", resolve_interaction("今天想抱抱") is None and resolve_interaction("抱") is None)
+    for kind in INTERACT_ORDER:
+        pools = INTERACTIONS[kind]["lines"]
+        check(f"{kind} 五档台词齐备", all(len(pools[b]) >= 3 for b in ("negative", "low", "friend", "close", "intimate")))
+        check(f"{kind} 五档台词不重复", len(set().union(*pools.values())) == sum(len(p) for p in pools.values()))
+        check(f"{kind} 按档位回应不同", len({interact_line(lv, kind=kind) for lv in (-1, 1, 3, 5, 8)}) == 5)
     check("礼物台词带名字", "奶茶" in gift_line(5, "milktea"))
     check("负分礼物台词带名字", "奶茶" in gift_line(-1, "milktea"))
 
