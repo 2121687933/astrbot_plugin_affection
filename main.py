@@ -31,7 +31,7 @@ from .affection.store import AffectionStore
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
 PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，能和贴贴抱抱等互动词互动，还能读取印象插件并与它联动的插件"
-PLUGIN_VERSION = "1.8.0"
+PLUGIN_VERSION = "1.9.0"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
