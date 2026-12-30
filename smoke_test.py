@@ -283,7 +283,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.8.0", str(args[3]))
+            check("版本号正确", args[3] == "1.9.0", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
