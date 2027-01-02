@@ -171,11 +171,14 @@ class AffectionStore:
                 else [],
             }
 
-    def top(self, limit: int = 10) -> list[dict]:
+    def top(self, limit: int = 10, uids: set[str] | list[str] | None = None) -> list[dict]:
         limit = max(1, min(100, int(limit or 10)))
+        allowed = {str(uid) for uid in uids} if uids is not None else None
         with self._lock:
             rows = []
             for uid, rec in self.users.items():
+                if allowed is not None and str(uid) not in allowed:
+                    continue
                 if not isinstance(rec, dict):
                     continue
                 points = int(rec.get("points", 0) or 0)
