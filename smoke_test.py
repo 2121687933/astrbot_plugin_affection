@@ -106,12 +106,18 @@ def build_stubs(tmp_root: Path):
             admin=False,
             sender="1000",
             sender_name="",
+            group_id="1000",
+            group_members=None,
         ):
             self.message_str = message_str
             self.unified_msg_origin = umo
             self._admin = admin
             self._sender = sender
             self._sender_name = sender_name or sender
+            self._group_id = str(group_id or "")
+            self._group_members = (
+                list(group_members) if group_members is not None else ["10001", "20002"]
+            )
             self.message_obj = types.SimpleNamespace(message=list(components or []))
             self.sent_chains = []
             self.stopped = False
@@ -119,6 +125,18 @@ def build_stubs(tmp_root: Path):
 
         def stop_event(self):
             self.stopped = True
+
+        def get_group_id(self):
+            return self._group_id
+
+        async def get_group(self, group_id=None):
+            gid = str(group_id or self._group_id or "")
+            if not gid:
+                return None
+            return types.SimpleNamespace(
+                group_id=gid,
+                members=[types.SimpleNamespace(user_id=str(uid)) for uid in self._group_members],
+            )
 
         def set_extra(self, key, value):
             self._extras[key] = value
@@ -283,7 +301,7 @@ async def main_async() -> int:
         if registered:
             args, _kwargs, cls = registered[0]
             check("插件名正确", args[0] == PLUGIN_NAME, str(args[0]))
-            check("版本号正确", args[3] == "1.9.0", str(args[3]))
+            check("版本号正确", args[3] == "1.9.1", str(args[3]))
             check("插件类名正确", cls.__name__ == "AffectionPlugin", cls.__name__)
 
         commands = set(mods["COMMANDS"])
@@ -642,9 +660,34 @@ async def main_async() -> int:
         # ---------- 排行榜与帮助 ----------
         text = await collect_text(plugin.cmd_gift(AstrMessageEvent(message_str="/礼物 手写信", sender="20002", sender_name="阿明")))
         check("给第二个人送礼建档", plugin.store.progress("20002")["points"] == 5, text)
-        text = await collect_text(plugin.cmd_top(AstrMessageEvent(message_str="/好感榜", sender="10001")))
-        check("排行榜包含两个人", "小鱼" in text and "阿明" in text and "好感榜" in text, text)
+        plugin.store.adjust("30002", "局外人", 9999, _time.time())
+        text = await collect_text(
+            plugin.cmd_top(
+                AstrMessageEvent(
+                    message_str="/好感榜",
+                    sender="10001",
+                    group_id="1000",
+                    group_members=["10001", "20002"],
+                )
+            )
+        )
+        check("排行榜只包含本群成员", "小鱼" in text and "阿明" in text and "局外人" not in text and "本群好感榜" in text, text)
         check("排行榜按分数排序", text.find("小鱼") < text.find("阿明"), text)
+        text = await collect_text(
+            plugin.cmd_top(AstrMessageEvent(message_str="/好感榜", sender="10001", group_id=""))
+        )
+        check("私聊不能使用本群好感榜", "群聊" in text and "好感榜" in text, text)
+        text = await collect_text(
+            plugin.cmd_top(
+                AstrMessageEvent(
+                    message_str="/好感榜",
+                    sender="10001",
+                    group_id="1000",
+                    group_members=[],
+                )
+            )
+        )
+        check("拿不到群成员名单时给出提示", "成员名单" in text, text)
         text = await collect_text(plugin.cmd_help(AstrMessageEvent(message_str="/好感帮助", sender="10001")))
         check("帮助包含命令和礼物", "/签到" in text and "/送礼" in text and "/抱抱" in text and "/摸摸头" in text and "🎁" not in text and "一束花" in text, text)
 
