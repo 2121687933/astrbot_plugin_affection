@@ -266,6 +266,10 @@ def main() -> int:
         rp.chat("70003", "丙", NOW, 0, 20, 0)
         rows = rp.top(2)
         check("排行榜按分数降序且遵守限制", [x["name"] for x in rows] == ["乙", "丙"], str(rows))
+        rows = rp.top(10, uids={"70001", "70003"})
+        check("排行榜可按群成员过滤", [x["name"] for x in rows] == ["丙", "甲"], str(rows))
+        rows = rp.top(10, uids=set())
+        check("群成员为空时排行榜为空", rows == [], str(rows))
         check("昵称查找不区分大小写和子串", len(rp.find_by_name("甲")) == 1 and len(rp.find_by_name("乙")) == 1)
         check("昵称查找无结果返回空", rp.find_by_name("不存在") == [])
 
