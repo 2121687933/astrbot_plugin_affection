@@ -31,7 +31,7 @@ from .affection.store import AffectionStore
 PLUGIN_NAME = "astrbot_plugin_affection"
 PLUGIN_AUTHOR = "大肥鱼"
 PLUGIN_DESC = "会自己感受、按关系撒娇或亮出语言尖刀，能和贴贴抱抱等互动词互动，还能读取印象插件并与它联动的插件"
-PLUGIN_VERSION = "1.9.0"
+PLUGIN_VERSION = "1.9.1"
 
 VIEW_ALIASES = {"好感", "affection", "aff"}
 SIGN_ALIASES = {"sign", "checkin", "qiandao"}
@@ -875,11 +875,39 @@ class AffectionPlugin(Star):
         if not cfg.enabled:
             yield event.plain_result("好感度功能关掉了")
             return
-        rows = self.store.top(cfg.top_limit)
-        if not rows:
-            yield event.plain_result("好感榜还是空的，多和大家聊聊天吧")
+        getter = getattr(event, "get_group_id", None)
+        group_id = str(getter() or "").strip() if callable(getter) else ""
+        if not group_id:
+            yield event.plain_result("好感榜只在群聊里显示本群成员排行，私聊里用不了啦")
             return
-        lines = ["【好感榜】"]
+        member_ids: set[str] = set()
+        group = None
+        try:
+            get_group = getattr(event, "get_group", None)
+            if callable(get_group):
+                group = await get_group()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[好感度] 获取本群信息失败：%s", exc)
+        members = getattr(group, "members", None) if group is not None else None
+        if not members:
+            message_obj = getattr(event, "message_obj", None)
+            raw_group = getattr(message_obj, "group", None)
+            members = getattr(raw_group, "members", None)
+        if members:
+            for member in members:
+                uid = getattr(member, "user_id", None)
+                if uid is None and isinstance(member, dict):
+                    uid = member.get("user_id")
+                if uid is not None and str(uid).strip():
+                    member_ids.add(str(uid))
+        if not member_ids:
+            yield event.plain_result("暂时拿不到本群成员名单，没法生成本群好感榜，稍后再试试吧")
+            return
+        rows = self.store.top(cfg.top_limit, uids=member_ids)
+        if not rows:
+            yield event.plain_result("本群还没有人上榜，多和大家聊聊天吧")
+            return
+        lines = ["【本群好感榜】"]
         medals = {0: "🥇", 1: "🥈", 2: "🥉"}
         for i, row in enumerate(rows):
             prefix = medals.get(i, f"{i + 1}.")
@@ -893,7 +921,7 @@ class AffectionPlugin(Star):
             "/签到 — 每天签到，连续签到有加成\n"
             "/贴贴、/抱抱、/摸摸头、/亲亲、/牵手、/蹭蹭、/捏脸、/击掌 — 和机器人互动，回应会随好感度和互动词变化（共用冷却时间）\n"
             "/送礼 <礼物> — 送礼物加好感，每种礼物每天一次\n"
-            "/好感榜 — 看看大家的好感排名\n"
+            "/好感榜 — 看看本群成员的好感排名（仅群聊可用）\n"
             "/好感重置 @人|全部 确认 — 管理员重置好感度\n"
             "/加好感 <分数> [@人/QQ号/昵称] — 管理员增加好感度（也支持 /加好感度100 这种连写）\n"
             "/减好感 <分数> [@人/QQ号/昵称] — 管理员扣除好感度（可扣成负数；也支持 /减好感度100 这种连写）\n"
